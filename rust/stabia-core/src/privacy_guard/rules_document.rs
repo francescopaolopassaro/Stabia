@@ -7,7 +7,6 @@
 // Mirrors Caveman.PrivacyGuard.Models.RulesDocument / CountryConfig / RuleEntry.
 // ------------------------------------------------------------------------------
 
-use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 /// Top-level YAML document containing rules for every supported country.
@@ -85,12 +84,13 @@ fn deserialize_int_str<'de, D>(deserializer: D) -> Result<i32, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    use serde::de::Error;
+    use serde::de::Error as SerdeError;
     let v = serde_yaml::Value::deserialize(deserializer)?;
     match v {
-        serde_yaml::Value::Number(n) => n.to_i64().map_err(Error::custom).map(|i| i as i32),
-        serde_yaml::Value::String(s) => s.parse::<i32>().map_err(Error::custom),
-        _ => Err(Error::custom("expected integer")),
+        serde_yaml::Value::Integer(n) => Ok(n as i32),
+        serde_yaml::Value::Float(n) => Ok(*n as i32),
+        serde_yaml::Value::String(s) => s.parse::<i32>().map_err(SerdeError::custom),
+        _ => Err(SerdeError::custom("expected integer")),
     }
 }
 
@@ -98,15 +98,17 @@ fn deserialize_string_vec<'de, D>(deserializer: D) -> Result<Vec<String>, D::Err
 where
     D: serde::Deserializer<'de>,
 {
+    use serde::de::Error as SerdeError;
     let v = serde_yaml::Value::deserialize(deserializer)?;
     match v {
-        serde_yaml::Value::Null | serde_yaml::Value::Scalar(ref s) if s.is_empty() => Ok(vec![]),
+        serde_yaml::Value::Null => Ok(vec![]),
+        serde_yaml::Value::String(s) if s.trim().is_empty() => Ok(vec![]),
         serde_yaml::Value::Sequence(items) => items
             .iter()
             .map(|item| {
                 item.as_str()
                     .map(String::from)
-                    .ok_or_else(|| Error::custom("expected string in sequence"))
+                    .ok_or_else(|| SerdeError::custom("expected string in sequence"))
             })
             .collect(),
         _ => Ok(vec![]),
@@ -122,13 +124,14 @@ where
         serde_yaml::Value::Null => Ok(None),
         serde_yaml::Value::Sequence(items) => items
             .iter()
-            .map(|item| {
-                item.as_str()
-                    .map(String::from)
-                    .ok_or_else(|| serde::de::Error::custom("expected string in sequence"))
-            })
-            .collect(),
-        _ => Ok(Some(vec![])),
+            .filter_map(|item| item.as_str().map(String::from))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .next()
+            .map(|_| items.iter().filter_map(|item| item.as_str().map(String::from)).collect::<Vec<_>>())
+            .or(Ok(Some(vec![])))?,
+        serde_yaml::Value::String(_) => Ok(None),
+        _ => Ok(None),
     }
 }
 

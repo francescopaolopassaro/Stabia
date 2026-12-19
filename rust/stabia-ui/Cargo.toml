@@ -1,0 +1,11 @@
+# Stabia — UI crate (stub placeholder)
+# Temporary stub to unblock workspace builds until proper migration completes.
+
+[package]
+name = "stabia-ui"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]

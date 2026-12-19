@@ -26,7 +26,7 @@ pub mod V {
     // ════════════════════════════════════════════════════════════════
 
     pub fn validate_iban(raw: &str) -> bool {
-        let c = Self::clean_seps(raw).to_uppercase();
+        let c = clean_seps(raw).to_uppercase();
         if c.len() < 4 || c.len() > 34 {
             return false;
         }
@@ -503,7 +503,8 @@ pub mod V {
             return false;
         }
         const FORBIDDEN_PREFIXES: [&str; 7] = ["BG", "GB", "NK", "KN", "TN", "NT", "ZZ"];
-        if FORBIDDEN_PREFIXES.contains(&&clean[..2][..]) {
+        let prefix = &clean[..2];
+        if FORBIDDEN_PREFIXES.contains(&prefix) {
             return false;
         }
         const FORBIDDEN_FIRST: [char; 6] = ['D', 'F', 'I', 'Q', 'U', 'V'];
@@ -629,7 +630,7 @@ fn mod97(digits: &[u8]) -> i32 {
 // ValidatorRegistry — singleton mapping name → closure.
 // ────────────────────────────────────────────────────────────────────────
 
-type ValidatorFn = Box<dyn Fn(&str) -> bool + Send + Sync>;
+type ValidatorFn = Box<dyn for<'a> Fn(&'a str) -> bool + Send + Sync>;
 
 pub struct ValidatorRegistry {
     validators: RwLock<HashMap<String, ValidatorFn>>,

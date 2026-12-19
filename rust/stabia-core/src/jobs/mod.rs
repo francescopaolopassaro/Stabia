@@ -8,3 +8,6 @@ mod exec_context;
 pub use tool::*;
 pub use tool_registry::ToolRegistry;
 pub use exec_context::ExecContext;
+
+/// Alias for compatibility with code that references `JobContext`.
+pub use ExecContext as JobContext;

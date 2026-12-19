@@ -17,7 +17,7 @@ pub mod helpers;
 pub mod compressor;
 pub mod privacy_guard;
 
-pub use agents::agent_host::AgentHost;
+pub use agents::AgentHost;
 pub use sessions::{Session, SessionManager};
 pub use llm::{LlmProvider, ChatMessage, ChatRole, ToolDefinition, LlmResponse, LlmStreamChunk, ContextWindow, FailoverRouter};
 pub use permissions::PermissionPolicy;

@@ -185,7 +185,7 @@ impl CommentStripper {
             let cc = chars[i];
             if cc == '"' || cc == '\'' {
                 let quote_char = cc;
-                out.push(c);
+                out.push(cc);
                 i += 1;
                 while i < n {
                     let ch = chars[i];
@@ -201,7 +201,7 @@ impl CommentStripper {
             }
 
             // # comment outside strings
-            if c == '#' {
+            if cc == '#' {
                 while i < n && chars[i] != '\n' {
                     i += 1;
                 }
@@ -212,7 +212,7 @@ impl CommentStripper {
                 continue;
             }
 
-            out.push(c);
+            out.push(cc);
             i += 1;
         }
 

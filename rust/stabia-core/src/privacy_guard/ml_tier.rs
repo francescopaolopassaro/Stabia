@@ -3,7 +3,6 @@
 // but lacking a context keyword nearby is confirmed by an overlapping ML span prediction. A failed checksum
 // vetoes regardless of what the model says — the tier can only recover recall, never introduce false positives.
 
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::collections::HashSet;
 use once_cell::sync::Lazy;
@@ -67,9 +66,15 @@ impl MlLabelCategories {
         table.insert("bank account number (iban)".to_string(), iban_set);
 
         // national identification number
-        let mut nid_vec: Vec<&str> = personal_ids.iter().filter(|s| **s != "Email" && **s != "Phone E.164").cloned().collect();
-        nid_vec.extend(vec!["Maltese ID Number", "German ID Card", "UK National Insurance Number (NINO)", "Swiss AHV/AVS Number", "Chinese Resident ID Number"]);
-        let nid_hset: HashSet<_> = nid_vec.into_iter().collect();
+        let mut nid_hset = HashSet::new();
+        for s in &personal_ids {
+            if *s != "Email" && *s != "Phone E.164" {
+                nid_hset.insert(s.to_string());
+            }
+        }
+        for extra in ["Maltese ID Number", "German ID Card", "UK National Insurance Number (NINO)", "Swiss AHV/AVS Number", "Chinese Resident ID Number"] {
+            nid_hset.insert(extra.to_string());
+        }
         table.insert("national identification number".to_string(), nid_hset);
 
         // tax identification number
@@ -146,12 +151,13 @@ impl MlLabelCategories {
 
     /// True when an ML entity `label` (e.g. "national identification number") may confirm `category`.
     pub fn allows(&self, label: Option<&str>, category: &str) -> bool {
-        let key = (label.unwrap_or("").trim()).to_lowercase().trim_end('.');
-        if self.table.contains_key(&key) {
-            self.table.get(&key).unwrap().contains(category)
-        } else {
-            false
-        }
+        let key: String = (label.unwrap_or("").trim()).to_lowercase()
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        self.table.get(&key).map(|hs| hs.contains(category)).unwrap_or(false)
     }
 }
 

@@ -6,11 +6,6 @@ resolver = "2"
 
 members = [
     "stabia-core",
-    "stabia-ui",
-    "stabia-cli",
-    "stabia-headless",
-    "stabia-a365",
-    "stabia-plugin",
 ]
 
 [workspace.package]
