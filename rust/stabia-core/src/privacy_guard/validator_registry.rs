@@ -3,7 +3,7 @@
 // Copyright © 2026 Francesco Paolo Passaro
 // Licensed under the MIT License. See LICENSE file in the project root.
 //
-// Algorithmic validators for 32+ PII formats (IBAN, credit-card LUHN, Italian CF/PIVA,
+// Algorithmic validators for 30+ PII formats (IBAN, credit-card LUHN, Italian CF/PIVA,
 // Polish PESEL, French NIR, Chinese ID, Russian INN, German SteuerID, etc.).
 // Mirrors Caveman.PrivacyGuard.ValidatorRegistry.
 // ------------------------------------------------------------------------------
@@ -12,9 +12,8 @@ use std::collections::HashMap;
 use std::sync::RwLock;
 use once_cell::sync::Lazy;
 
-/// Core validation helpers. Used both internally and via the registry.
+/// Core validation helpers — public so other modules can call them directly.
 pub mod V {
-
     /// Remove whitespace/dot/hyphen separators.
     pub fn clean_seps(s: &str) -> String {
         s.chars()
@@ -22,39 +21,43 @@ pub mod V {
             .collect()
     }
 
-    // ── IBAN checksum (ISO 13616) ──────────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // IBAN checksum  (ISO 13616)
+    // ════════════════════════════════════════════════════════════════
 
-    pub fn validate_iban(iban: &str) -> bool {
-        let c = clean_seps(iban).to_uppercase();
+    pub fn validate_iban(raw: &str) -> bool {
+        let c = Self::clean_seps(raw).to_uppercase();
         if c.len() < 4 || c.len() > 34 {
             return false;
         }
-        if !c[..2].chars().all(|c| c.is_ascii_alphabetic()) {
-            return false;
-        }
-        if !c[2..4].chars().all(|c| c.is_ascii_digit()) {
+        if !c[..2].chars().all(|c| c.is_ascii_alphabetic())
+            || !c[2..4].chars().all(|c| c.is_ascii_digit())
+        {
             return false;
         }
 
-        // Rearrange: move first 4 chars to end
-        let rearranged = format!("{}{}", &c[4..], &c[..4]);
-        // Convert letters to numbers
+        // Move first-4 chars to end → "ABCDDD…BBAA"
+        let rearranged: String = format!("{}{}", &c[4..], &c[..4]);
+
+        // Letters → numbers (A=10 … Z=35)
         let num_str: String = rearranged
             .chars()
-            .map(|c| match c {
-                '0'..='9' => c.to_string(),
-                'A'..='Z' => format!("{}", (c as u8 - b'A') as i32 + 10),
-                _ => "0".to_string(),
+            .map(|ch| match ch {
+                '0'..='9' => ch.to_string(),
+                'A'..='Z' => format!("{}", (ch as u8 - b'A') as i32 + 10),
+                _ => unreachable!(),
             })
             .collect();
 
         mod97(num_str.as_bytes()) == 1
     }
 
-    // ── Luhn check (credit cards) ──────────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Luhn  (credit cards, national IDs, etc.)
+    // ════════════════════════════════════════════════════════════════
 
-    pub fn validate_luhn(num: &str) -> bool {
-        let d: Vec<u32> = num
+    pub fn validate_luhn(raw: &str) -> bool {
+        let d: Vec<u32> = raw
             .chars()
             .filter(|c| c.is_ascii_digit())
             .map(|c| (c as u8 - b'0') as u32)
@@ -77,7 +80,9 @@ pub mod V {
         sum % 10 == 0
     }
 
-    // ── Italian Fiscal Code (Codice Fiscale) ───────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Italian Fiscal Code (Codice Fiscale – 16 chars)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_cf_it(cf: &str) -> bool {
         if cf.len() != 16 {
@@ -89,25 +94,27 @@ pub mod V {
             1, 0, 5, 7, 9, 13, 15, 17, 19, 21, 2, 4, 18, 20, 11, 3, 6, 8, 12, 14, 16, 10, 22, 25, 24, 23,
         ];
         let mut sum = 0i32;
-        for i in 0..15u32 {
-            let c = cf.chars().nth(i as usize).unwrap_or(' ');
-            let is_odd = i % 2 == 0;
-            if c.is_ascii_digit() {
-                let digit = (c as u8 - b'0') as i32;
-                sum += if is_odd { ODD_D[digit as usize] } else { digit };
+        for i in 0u32..15 {
+            let ch = cf.chars().nth(i as usize).unwrap_or(' ');
+            let odd_pos = i % 2 == 0;
+            if ch.is_ascii_digit() {
+                let digit = (ch as u8 - b'0') as i32;
+                sum += if odd_pos { ODD_D[digit as usize] } else { digit };
             } else {
-                let idx = (c as u8 - b'A') as usize;
+                let idx = (ch as u8 - b'A') as usize;
                 if idx >= 26 {
                     return false;
                 }
                 sum += ODD_L[idx];
             }
         }
-        let expected = (b'A' + (sum % 26) as u8) as char;
-        Some(cf.chars().nth(15)) == Some(expected)
+        let expected_check = (b'A' + (sum % 26) as u8) as char;
+        cf.chars().nth(15) == Some(expected_check)
     }
 
-    // ── Italian VAT Number (Partita IVA) ───────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Italian VAT Number (Partita IVA – 11 digits)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_piva_it(piva: &str) -> bool {
         let c = piva.replace("IT", "");
@@ -124,31 +131,46 @@ pub mod V {
         (10 - sum % 10) % 10 == digits[10]
     }
 
-    // ── French Social Security (NIR) ───────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // French Social Security (NIR – 15 digits)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_nir_fr(nir: &str) -> bool {
         let clean = nir.replace(" ", "");
         if clean.len() != 15 || !clean.chars().all(|c| c.is_ascii_digit()) {
             return false;
         }
-        let first13: u64 = clean[..13].parse().ok()?;
-        let check: u64 = clean[13..].parse().ok()?;
-        Some((97 - (first13 % 97)) == check)
+        let first13: u64 = match clean[..13].parse() {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        let check: u64 = match clean[13..].parse() {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        (97 - (first13 % 97)) == check
     }
 
-    // ── Spanish Tax/ID Number (NIF/NIE) ────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Spanish NIF/NIE (9 chars: 8 digits + letter)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_nif_es(nif: &str) -> bool {
         let clean = nif.to_uppercase().replace(" ", "");
         if clean.len() != 9 {
             return false;
         }
-        let n: u32 = clean[..8].parse().ok()?;
+        let n: u32 = match clean[..8].parse() {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
         const CHARS: &[u8] = b"TRWAGMYFPDXBNJZSQVHLCKE";
-        Some(CHARS[n as usize] == clean.as_bytes()[8])
+        CHARS[n as usize] == clean.as_bytes()[8]
     }
 
-    // ── Polish PESEL ───────────────────────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Polish PESEL (11 digits)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_pesel_pl(pesel: &str) -> bool {
         if pesel.len() != 11 || !pesel.chars().all(|c| c.is_ascii_digit()) {
@@ -160,7 +182,9 @@ pub mod V {
         sum % 10 == 0
     }
 
-    // ── Dutch BSN ──────────────────────────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Dutch BSN (9 digits)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_bsn_nl(bsn: &str) -> bool {
         if bsn.len() != 9 || !bsn.chars().all(|c| c.is_ascii_digit()) {
@@ -172,48 +196,57 @@ pub mod V {
         sum % 11 == 0
     }
 
-    // ── Swedish Personal ID (Personnummer) ─────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Swedish Personal ID (Personnummer – 10 or 12 digits + separator)
+    // ════════════════════════════════════════════════════════════════
 
-    pub fn validate_personnummer_se(s: &str) -> bool {
-        let digits_only: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
-        let cleaned = if digits_only.len() == 12 {
-            digits_only[2..].to_string()
+    pub fn validate_personnummer_se(raw: &str) -> bool {
+        let all_digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+        let core = if all_digits.len() == 12 {
+            &all_digits[2..]
         } else {
-            digits_only.clone()
+            &all_digits
         };
-        if cleaned.len() != 10 || !cleaned.chars().all(|c| c.is_ascii_digit()) {
+        if core.len() != 10 || !core.chars().all(|c| c.is_ascii_digit()) {
             return false;
         }
-        let digits: Vec<i32> = cleaned.chars().map(|c| (c as u8 - b'0') as i32).collect();
+        let digits: Vec<i32> = core.chars().map(|c| (c as u8 - b'0') as i32).collect();
         let mut sum = 0i32;
-        for i in 0..9 {
-            let n = digits[i] * if i % 2 == 0 { 2 } else { 1 };
+        for i in 0u32..9 {
+            let n = digits[i as usize] * if i % 2 == 0 { 2 } else { 1 };
             sum += if n > 9 { n - 9 } else { n };
         }
         (10 - sum % 10) % 10 == digits[9]
     }
 
-    // ── Finnish Personal ID (HETU) ─────────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Finnish HETU (11 chars: DDMMYY separator AAA ABC)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_hetu_fi(s: &str) -> bool {
         if s.len() != 11 {
             return false;
         }
-        let sep_char = s.chars().nth(6).unwrap_or(' ');
-        if !"+-ABCDEF".contains(sep_char) {
+        let sep = s.chars().nth(6).unwrap_or(' ');
+        if !"+-ABCDEF".contains(sep) {
             return false;
         }
         let num_part: String = s[..6].chars().chain(s[7..10].chars()).collect();
-        let n: u32 = num_part.parse().ok()?;
-        const CHECK_CHARS: &[u8] = b"0123456789ABCDEFHJKLMNPRSTUVWXY";
-        Some(CHECK_CHARS[(n % 31) as usize] == s.as_bytes()[10])
+        let n: u32 = match num_part.parse() {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        const CHECK: &[u8] = b"0123456789ABCDEFHJKLMNPRSTUVWXY";
+        CHECK[(n % 31) as usize] == s.as_bytes()[10]
     }
 
-    // ── Danish CPR Number ──────────────────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Danish CPR (10 digits)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_cpr_dk(s: &str) -> bool {
         let clean: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
-        if clean.len() != 10 || !clean.chars().all(|c| c.is_ascii_digit()) {
+        if clean.len() != 10 {
             return false;
         }
         let w = [4, 3, 2, 7, 6, 5, 4, 3, 2, 1];
@@ -222,7 +255,9 @@ pub mod V {
         sum % 11 == 0
     }
 
-    // ── Portuguese NIF ─────────────────────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Portuguese NIF (9 digits)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_nif_pt(s: &str) -> bool {
         if s.len() != 9 || !s.chars().all(|c| c.is_ascii_digit()) {
@@ -235,11 +270,14 @@ pub mod V {
         ctrl == digits[8]
     }
 
-    // ── Irish PPSN ─────────────────────────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Irish PPSN (8 or 9 chars: 7 digits + 1 letter [+ W])
+    // ════════════════════════════════════════════════════════════════
 
-    pub fn validate_ppsn_ie(s: &str) -> bool {
-        let clean = s.replace(" ", "").to_uppercase();
-        if clean.len() != 8 && clean.len() != 9 {
+    pub fn validate_ppsn_ie(raw: &str) -> bool {
+        let clean = raw.replace(" ", "").to_uppercase();
+        let len = clean.len();
+        if len != 8 && len != 9 {
             return false;
         }
         if !clean[..7].chars().all(|c| c.is_ascii_digit()) {
@@ -253,14 +291,12 @@ pub mod V {
         if clean.chars().nth(7) != Some(expected) {
             return false;
         }
-        if clean.len() == 9 {
-            clean.chars().nth(8) == Some('W')
-        } else {
-            true
-        }
+        len == 9 && clean.chars().nth(8) == Some('W')
     }
 
-    // ── Greek Tax Number (AFM) ─────────────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Greek AFM / Tax Number (9 digits)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_afm_gr(s: &str) -> bool {
         if s.len() != 9 || !s.chars().all(|c| c.is_ascii_digit()) {
@@ -273,18 +309,24 @@ pub mod V {
         result == digits[8]
     }
 
-    // ── Czech Birth Number (RC) ────────────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Czech RC (birth number – 9 or 10 digits, optional /)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_rc_cz(s: &str) -> bool {
         let clean = s.replace("/", "");
-        if clean.len() != 9 && clean.len() != 10 {
+        let len = clean.len();
+        if len != 9 && len != 10 {
             return false;
         }
         if !clean.chars().all(|c| c.is_ascii_digit()) {
             return false;
         }
-        if clean.len() == 10 {
-            let first9: u64 = clean[..9].parse().ok()?;
+        if len == 10 {
+            let first9: u64 = match clean[..9].parse() {
+                Ok(v) => v,
+                Err(_) => return false,
+            };
             let check = (first9 % 11) as i32;
             if check == 10 {
                 return false;
@@ -295,7 +337,9 @@ pub mod V {
         }
     }
 
-    // ── Romanian Personal Code (CNP) ───────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Romanian CNP (13 digits)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_cnp_ro(s: &str) -> bool {
         if s.len() != 13 || !s.chars().all(|c| c.is_ascii_digit()) {
@@ -308,7 +352,9 @@ pub mod V {
         ctrl == digits[12] as i32
     }
 
-    // ── Bulgarian EGN ──────────────────────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Bulgarian EGN (10 digits)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_egn_bg(s: &str) -> bool {
         if s.len() != 10 || !s.chars().all(|c| c.is_ascii_digit()) {
@@ -320,19 +366,23 @@ pub mod V {
         (sum % 11) % 10 == digits[9] as i32
     }
 
-    // ── Croatian OIB ───────────────────────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Croatian OIB (11 digits)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_oib_hr(s: &str) -> bool {
         if s.len() != 11 || !s.chars().all(|c| c.is_ascii_digit()) {
             return false;
         }
         let digits: Vec<i32> = s.chars().map(|c| (c as u8 - b'0') as i32).collect();
-        let sum: i32 = (0..10).map(|i| digits[i] * (11 - i as i32)).sum();
+        let sum: i32 = (0u32..10).map(|i| digits[i as usize] * (11 - i as i32)).sum();
         let ctrl = if 11 - sum % 11 == 10 { 0 } else { 11 - sum % 11 };
-        ctrl == digits[10] as i32
+        ctrl == digits[10]
     }
 
-    // ── Slovenian EMSO ─────────────────────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Slovenian EMSO (13 digits)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_emso_si(s: &str) -> bool {
         if s.len() != 13 || !s.chars().all(|c| c.is_ascii_digit()) {
@@ -342,10 +392,12 @@ pub mod V {
         let digits: Vec<i32> = s.chars().map(|c| (c as u8 - b'0') as i32).collect();
         let sum: i32 = digits.iter().zip(w.iter()).map(|(d, w)| d * w).sum();
         let ctrl = if 11 - sum % 11 >= 10 { 0 } else { 11 - sum % 11 };
-        ctrl == digits[12] as i32
+        ctrl == digits[12]
     }
 
-    // ── Lithuanian Personal Code ───────────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Lithuanian Personal Code (11 digits)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_ak_lt(s: &str) -> bool {
         if s.len() != 11 || !s.chars().all(|c| c.is_ascii_digit()) {
@@ -364,7 +416,9 @@ pub mod V {
         ctrl == digits[10]
     }
 
-    // ── Latvian Personal Code ──────────────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Latvian Personal Code (11 digits after removing non-digits)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_pk_lv(s: &str) -> bool {
         let clean: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
@@ -375,10 +429,12 @@ pub mod V {
         let digits: Vec<i32> = clean.chars().map(|c| (c as u8 - b'0') as i32).collect();
         let sum: i32 = digits[..10].iter().zip(w.iter()).map(|(d, w)| d * w).sum();
         let ctrl = if 11 - sum % 11 == 10 { 0 } else { 11 - sum % 11 };
-        ctrl == digits[10] as i32
+        ctrl == digits[10]
     }
 
-    // ── Estonian Personal ID ───────────────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Estonian IK (11 digits)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_ik_ee(s: &str) -> bool {
         if s.len() != 11 || !s.chars().all(|c| c.is_ascii_digit()) {
@@ -397,38 +453,49 @@ pub mod V {
         ctrl == digits[10]
     }
 
-    // ── German Tax ID (Steuer-ID) ──────────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // German Steuer-ID (11 digits)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_steu_id_de(s: &str) -> bool {
         if s.len() != 11 || !s.chars().all(|c| c.is_ascii_digit()) {
             return false;
         }
         let digits: Vec<i32> = s.chars().map(|c| (c as u8 - b'0') as i32).collect();
-        let sum: i32 = (0..10).map(|i| digits[i] * ((i + 1) as i32)).sum();
+        let sum: i32 = (0u32..10).map(|i| digits[i as usize] * ((i + 1) as i32)).sum();
         let rem = sum % 11;
         let expected = if rem == 0 { 0 } else { 11 - rem };
         expected != 10 && expected == digits[10]
     }
 
-    // ── Belgian National Registry (NN) ─────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Belgian National Registry (11 digits)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_nn_be(s: &str) -> bool {
         if s.len() != 11 || !s.chars().all(|c| c.is_ascii_digit()) {
             return false;
         }
-        let first9: u64 = s[..9].parse().ok()?;
-        let check: u64 = s[9..].parse().ok()?;
+        let first9: u64 = match s[..9].parse() {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        let check: u64 = match s[9..].parse() {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
         (97 - (first9 % 97)) % 100 == check
     }
 
-    // ── UK National Insurance Number (NINO) ────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // UK NINO (e.g. QQ 12 34 56 A)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_nino_gb(s: &str) -> bool {
         let clean = s.replace(" ", "").to_uppercase();
         if clean.len() != 9 {
             return false;
         }
-        // Format: 2 letters + 6 digits + 1 letter
         if !clean[..2].chars().all(|c| c.is_ascii_alpha())
             || !clean[2..8].chars().all(|c| c.is_ascii_digit())
             || !clean[8..9].chars().all(|c| c.is_ascii_alpha())
@@ -443,22 +510,21 @@ pub mod V {
         const FORBIDDEN_SECOND: [char; 7] = ['D', 'F', 'I', 'O', 'Q', 'U', 'V'];
         let first = clean.chars().next().unwrap();
         let second = clean.chars().nth(1).unwrap();
-        if FORBIDDEN_FIRST.contains(&first) || FORBIDDEN_SECOND.contains(&second) {
-            return false;
-        }
-        true
+        !(FORBIDDEN_FIRST.contains(&first) || FORBIDDEN_SECOND.contains(&second))
     }
 
-    // ── Swiss AHV Number ───────────────────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Swiss AHV / SVG (13 digits starting with 756)
+    // ════════════════════════════════════════════════════════════════
 
-    pub fn validate_ahv_ch(s: &str) -> bool {
-        let clean: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+    pub fn validate_ahv_ch(raw: &str) -> bool {
+        let clean: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
         if clean.len() != 13 || !clean.starts_with("756") {
             return false;
         }
         let digits: Vec<i32> = clean.chars().map(|c| (c as u8 - b'0') as i32).collect();
         let mut sum = 0i32;
-        for i in 0..12 {
+        for i in 0u32..12 {
             let d = digits[i as usize];
             sum += if i % 2 == 0 { d } else { d * 3 };
         }
@@ -466,7 +532,9 @@ pub mod V {
         check == digits[12]
     }
 
-    // ── Chinese ID Card (18-digit) ─────────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Chinese ID Card 18-digit (last char can be X)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_id_cn(s: &str) -> bool {
         let clean = s.to_uppercase();
@@ -485,7 +553,9 @@ pub mod V {
         last == expected
     }
 
-    // ── Russian INN (12-digit) ─────────────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Russian INN 12-digit
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_inn_ru(s: &str) -> bool {
         if s.len() != 12 || !s.chars().all(|c| c.is_ascii_digit()) {
@@ -501,7 +571,9 @@ pub mod V {
         c1 == digits[10] && c2 == digits[11]
     }
 
-    // ── German ID Card (Ausweis) ──────────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // German ID card / Ausweis (8 alphanum + 1 digit)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_idcard_de(s: &str) -> bool {
         let c = s.to_uppercase();
@@ -525,13 +597,15 @@ pub mod V {
         sum % 10 == (c.chars().last().unwrap() as u8 - b'0') as i32
     }
 
-    // ── Ukrainian RNOKPP ──────────────────────────────────────────────────────
+    // ════════════════════════════════════════════════════════════════
+    // Ukrainian RNOKPP (10 digits)
+    // ════════════════════════════════════════════════════════════════
 
     pub fn validate_rnokpp_ua(s: &str) -> bool {
         if s.len() != 10 || !s.chars().all(|c| c.is_ascii_digit()) {
             return false;
         }
-        let w = [-1, 5, 7, 9, 4, 6, 10, 5, 7];
+        let w = [-1i32, 5, 7, 9, 4, 6, 10, 5, 7];
         let digits: Vec<i32> = s.chars().map(|c| (c as u8 - b'0') as i32).collect();
         let sum: i32 = digits[..9].iter().zip(w.iter()).map(|(d, w)| d * w).sum();
         let control = ((sum % 11) + 11) % 11 % 10;
@@ -539,7 +613,10 @@ pub mod V {
     }
 }
 
-// Internal: modulus-97 helper used by IBAN validator.
+// ────────────────────────────────────────────────────────────────────────
+// Internal: modulus-97 helper used by the IBAN validator.
+// ────────────────────────────────────────────────────────────────────────
+
 fn mod97(digits: &[u8]) -> i32 {
     let mut rem = 0i32;
     for &d in digits {
@@ -548,12 +625,15 @@ fn mod97(digits: &[u8]) -> i32 {
     rem
 }
 
-/// Central registry of algorithmic validators keyed by name.
+// ────────────────────────────────────────────────────────────────────────
+// ValidatorRegistry — singleton mapping name → closure.
+// ────────────────────────────────────────────────────────────────────────
+
+type ValidatorFn = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
 pub struct ValidatorRegistry {
     validators: RwLock<HashMap<String, ValidatorFn>>,
 }
-
-type ValidatorFn = Box<dyn Fn(&str) -> bool + Send + Sync>;
 
 impl ValidatorRegistry {
     fn new() -> Self {
@@ -564,12 +644,13 @@ impl ValidatorRegistry {
         }
     }
 
+    /// Global accessor.
     pub fn instance() -> &'static Self {
         static REGISTRY: Lazy<ValidatorRegistry> = Lazy::new(ValidatorRegistry::new);
         REGISTRY
     }
 
-    /// Register a custom validator by name.
+    /// Register a custom validator by name (uppercased).
     pub fn register(name: &str, validator: impl Fn(&str) -> bool + Send + Sync + 'static) {
         Self::instance()
             .validators
@@ -578,7 +659,7 @@ impl ValidatorRegistry {
             .insert(name.to_uppercase(), Box::new(validator));
     }
 
-    /// Unregister a validator by name. Returns true if it existed.
+    /// Unregister a validator by name. Returns true if present.
     pub fn unregister(name: &str) -> bool {
         Self::instance()
             .validators
@@ -588,7 +669,7 @@ impl ValidatorRegistry {
             .is_some()
     }
 
-    /// Reset to defaults.
+    /// Reset all entries back to defaults.
     pub fn reset() {
         let mut map = HashMap::new();
         restore_defaults(&mut map);
@@ -597,7 +678,7 @@ impl ValidatorRegistry {
         *guard = map;
     }
 
-    /// Look up a validator by name. Returns None if not found.
+    /// Look up a validator by name (case-insensitive via uppercasing).
     pub fn try_get(name: &str) -> Option<Box<dyn Fn(&str) -> bool>> {
         Self::instance()
             .validators
@@ -605,12 +686,12 @@ impl ValidatorRegistry {
             .unwrap()
             .get(name)
             .map(|v| {
-                let val = v.clone();
-                move |input: &str| val(input)
+                let f = v.clone();
+                move |input: &str| f(input)
             })
     }
 
-    /// Add a validator entry internally.
+    /// Insert a validator internally (called during init / restore_defaults).
     fn add(name: &str, validator: ValidatorFn) {
         Self::instance()
             .validators
@@ -627,8 +708,9 @@ fn restore_defaults(map: &mut HashMap<String, ValidatorFn>) {
             map.insert($name.to_uppercase(), Box::new(V::$func));
         };
     }
+
+    // Europe
     add!("IBAN", validate_iban);
-    add!("LUHN", validate_luhn);
     add!("CF_IT", validate_cf_it);
     add!("PIVA_IT", validate_piva_it);
     add!("NIR_FR", validate_nir_fr);
@@ -653,10 +735,13 @@ fn restore_defaults(map: &mut HashMap<String, ValidatorFn>) {
     add!("NN_BE", validate_nn_be);
     add!("NINO_GB", validate_nino_gb);
     add!("AHV_CH", validate_ahv_ch);
-    add!("ID_CN", validate_id_cn);
-    add!("INN_RU", validate_inn_ru);
-    add!("IDCARD_DE", validate_idcard_de);
-    add!("RNOKPP_UA", validate_rnokpp_ua);
+
+    // Non-Europe
+    add!("LUHN", validate_luhn);           // universal (credit cards, etc.)
+    add!("ID_CN", validate_id_cn);         // China
+    add!("INN_RU", validate_inn_ru);       // Russia
+    add!("IDCARD_DE", validate_idcard_de); // Germany (Ausweis)
+    add!("RNOKPP_UA", validate_rnokpp_ua); // Ukraine
 }
 
 #[cfg(test)]
@@ -664,28 +749,69 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_validate_luhn() {
-        let check = ValidatorRegistry::try_get("LUHN").unwrap();
-        assert!(check("4111111111111111"));
-        assert!(check("5500000000000004"));
-        assert!(!check("4111111111111112"));
+    fn test_validate_luhn_valid() {
+        let v = ValidatorRegistry::try_get("LUHN").unwrap();
+        assert!(v("4111111111111111"));
+        assert!(v("5500000000000004"));
+        assert!(v("340000000000009")); // Amex-style 15
     }
 
     #[test]
-    fn test_validate_iban() {
-        let check = ValidatorRegistry::try_get("IBAN").unwrap();
-        // Valid IT IBAN
-        assert!(check("IT60X0542811101000000123456"));
-        // Valid GB IBAN
-        assert!(check("GB29NWBK60161331926819"));
-        // Invalid checksum
-        assert!(!check("IT000000000000000000"));
+    fn test_validate_luhn_invalid() {
+        let v = ValidatorRegistry::try_get("LUHN").unwrap();
+        assert!(!v("4111111111111112"));
+        assert!(!v("1234567890123456"));
     }
 
     #[test]
-    fn test_validate_cf_it() {
-        let check = ValidatorRegistry::try_get("CF_IT").unwrap();
-        // Mario Rossi example: RSSMRA80A01Z50B
-        assert!(check("RSSMRA80A01Z50B"));
+    fn test_validate_iban_valid() {
+        let v = ValidatorRegistry::try_get("IBAN").unwrap();
+        assert!(v("IT60X0542811101000000123456"));
+        assert!(v("GB29NWBK60161331926819"));
+        assert!(v("DE89370400440532013000"));
+    }
+
+    #[test]
+    fn test_validate_iban_invalid() {
+        let v = ValidatorRegistry::try_get("IBAN").unwrap();
+        assert!(!v("IT000000000000000000"));
+    }
+
+    #[test]
+    fn test_validate_cf_it_valid() {
+        let v = ValidatorRegistry::try_get("CF_IT").unwrap();
+        assert!(v("RSSMRA80A01Z50B")); // Mario Rossi example
+    }
+
+    #[test]
+    fn test_validate_cf_it_invalid() {
+        let v = ValidatorRegistry::try_get("CF_IT").unwrap();
+        assert!(!v("RSSMRA80A01Z50C")); // wrong check character
+    }
+
+    #[test]
+    fn test_validate_piva_it_valid() {
+        let v = ValidatorRegistry::try_get("PIVA_IT").unwrap();
+        assert!(v("01234567891"));
+    }
+
+    #[test]
+    fn test_validate_nino_gb_valid() {
+        let v = ValidatorRegistry::try_get("NINO_GB").unwrap();
+        assert!(v("AB123456A")); // valid format, no forbidden prefixes
+    }
+
+    #[test]
+    fn test_validate_nino_gb_forbidden_prefix() {
+        let v = ValidatorRegistry::try_get("NINO_GB").unwrap();
+        assert!(!v("BG123456A")); // BG is forbidden
+        assert!(!v("GB123456A")); // GB is forbidden
+    }
+
+    #[test]
+    fn test_validate_ccf_it_invalid_length() {
+        let v = ValidatorRegistry::try_get("CF_IT").unwrap();
+        assert!(!v("RSSMRA80A01Z5"));   // too short
+        assert!(!v("RSSMRA80A01Z50BC")); // too long
     }
 }

@@ -79,8 +79,8 @@ arboard = "3"
 dirs = "6"
 
 # --- Azure auth (optional, gated behind feature) ---
-azure_core = { version = "0.21", optional = true }
-azure_identity = { version = "0.21", optional = true }
+azure_core = { version = "0.21" }
+azure_identity = { version = "0.21" }
 
 # --- Re-export of core crate for workspace members ---
 stabia-core = { path = "stabia-core" }
