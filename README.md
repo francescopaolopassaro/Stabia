@@ -1,8 +1,6 @@
 # Stabia
-================================================================================
 STABIA (Open-Source Rust Rewrite of Kodinn Agent / KodinnCli)
 COMPLETE DOCUMENTATION AND MIGRATION SPECIFICATION
-================================================================================
 
 1. OVERVIEW AND POSITIONING
 --------------------------------------------------------------------------------
