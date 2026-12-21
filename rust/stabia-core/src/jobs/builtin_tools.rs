@@ -21,18 +21,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use serde_json::Value;
 use tokio::fs;
-use tokio::io::{AsyncRead, AsyncReadExt, BufReader};
+use tokio::io::{AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::time::timeout;
+use tokio::io::AsyncWriteExt;
 use walkdir::WalkDir;
 
 use super::exec_context::{AdmissionLevel, ExecContext, ProgressMessage};
 use super::process_runner::{execute_shell, merge_env, MAX_CAPTURED_CHARS, ProcessResult, RunSpec};
-use super::tool_registry::{RunResult, Tool};
+use super::tool_registry::RunResult;
 use crate::jobs::tool::ExecutedJob;
+use super::tool_registry::Tool;
 
 // ─── Constants ──────────────────────────────────────────────────────────────────────────────────
 
@@ -168,9 +169,9 @@ async fn resolve_path(ctx: &ExecContext, file_arg: &Value, mode: &str) -> anyhow
 }
 
 /// Wrap a future with a timeout, returning an error on timeout.
-async fn timeout_future<F, T>(future: F, dur: std::time::Duration) -> anyhow::Result<T>
+async fn timeout_future<D>(future: impl std::future::Future<Output = D>, dur: std::time::Duration) -> anyhow::Result<D>
 where
-    F: std::future::Future<Output = anyhow::Result<T>>,
+    D: std::marker::Send + 'static,
 {
     timeout(dur, future)
         .await
