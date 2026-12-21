@@ -135,7 +135,7 @@ fn extract_key_topics(text: &str) -> Vec<String> {
 fn describe_file(path: &str, content: &str) -> String {
     let desc_from_path = if path.ends_with(".md") || path.ends_with(".txt") {
         "Documentation or instructions"
-    } else if path.ends_with(".toml") || path.ends_with(".yaml") || path.ends_with(".yml") || path.ends_with(".json") {
+    } else if path.ends_with(".toml") || path.ends_with(".yaml") || path.ends_with(".yml") || path.ends_with(".json") || path.ends_with(".pkl") {
         "Configuration file"
     } else if path.ends_with("Cargo.toml") || path.ends_with("package.json") || path.ends_with("Makefile") {
         "Build or dependency manifest"
@@ -495,7 +495,7 @@ impl ContextCompressor {
                 let ext = path.rsplit('.').next().unwrap_or("");
                 let category = match ext {
                     "md" | "txt" => "Documentation",
-                    "toml" | "yaml" | "yml" | "json" => "Configuration",
+                    "toml" | "yaml" | "yml" | "json" | "pkl" => "Configuration",
                     "rs" | "py" | "js" | "ts" | "cs" => "Source Code",
                     "sql" => "Database",
                     _ => "Other",

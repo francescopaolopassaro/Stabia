@@ -2,6 +2,7 @@
 // permissions, config, storage, exports, compressor, privacy guard.
 // No UI dependencies — pure logic crate that works on Windows, Linux, macOS.
 
+pub mod pkl;
 pub mod agents;
 pub mod sessions;
 pub mod llm;

@@ -3,7 +3,7 @@
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use rusqlite::{params, Connection, Row};
+use rusqlite::{params, OptionalExtension, Connection, Row};
 use serde::{Deserialize, Serialize};
 
 use super::session::{Session, SessionState};
@@ -30,7 +30,7 @@ impl SessionManager {
 
         Ok(Self {
             db_conn: conn,
-            config_store: ConfigStore::new(data_dir),
+            config_store: ConfigStore::new(),
         })
     }
 
@@ -201,7 +201,7 @@ impl SessionManager {
     }
 
     /// Convert a database row into a Session object.
-    fn row_to_session(row: &Row) -> Result<Session, rusqlite::Error> {
+    fn row_to_session(row: &Row) -> Result<Session> {
         use chrono::NaiveDateTime;
 
         let id: String = row.get(0)?;
