@@ -355,7 +355,7 @@ fn parse_primitive(pos: &mut Position) -> anyhow::Result<Value> {
         let text = String::from_utf8(ident)
             .map_err(|e| anyhow::anyhow!("{}", e))?;
         anyhow::bail!(
-            "Unexpected bare identifier '{}' at byte {}. Expected a quoted string, number, boolean, null, '{', or '['.",
+            "Unexpected bare identifier '{}' at byte {}. Expected a quoted string, number, boolean, null, '{{', or '['.",
             text,
             pos.offset - text.len()
         );

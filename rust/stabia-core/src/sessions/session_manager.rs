@@ -85,10 +85,10 @@ impl SessionManager {
         )?;
 
         let sessions = stmt.query_map(params!(), |row| {
-            Self::row_to_session(row)
+            Self::row_to_session(row).map_err(anyhow::Error::from)
         })?;
 
-        sessions.collect::<Result<Vec<_>, _>>()
+        sessions.map(|s| s.map_err(anyhow::Error::from)).collect()
     }
 
     /// Load a specific session by its ID. Returns None if not found.
@@ -201,7 +201,7 @@ impl SessionManager {
     }
 
     /// Convert a database row into a Session object.
-    fn row_to_session(row: &Row) -> Result<Session> {
+    fn row_to_session(row: &Row) -> Result<Session, rusqlite::Error> {
         use chrono::NaiveDateTime;
 
         let id: String = row.get(0)?;
