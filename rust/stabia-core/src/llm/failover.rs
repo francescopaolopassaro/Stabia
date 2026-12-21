@@ -61,6 +61,6 @@ impl FailoverRouter {
             }
         }
 
-        Err(ProviderError::Other("No provider supports streaming"))
+        Err(ProviderError::Other("No provider supports streaming".to_string()))
     }
 }

@@ -84,11 +84,15 @@ impl SessionManager {
              FROM sessions ORDER BY updated_at DESC"
         )?;
 
-        let sessions = stmt.query_map(params!(), |row| {
-            Self::row_to_session(row).map_err(anyhow::Error::from)
+        let rows = stmt.query_map(params!(), |row| {
+            Self::row_to_session(row).map_err(|e| anyhow::anyhow!("{}", e))
         })?;
 
-        sessions.map(|s| s.map_err(anyhow::Error::from)).collect()
+        let mut sessions = Vec::new();
+        for row in rows {
+            sessions.push(row.map_err(|e| anyhow::anyhow!("{}", e))?);
+        }
+        Ok(sessions)
     }
 
     /// Load a specific session by its ID. Returns None if not found.

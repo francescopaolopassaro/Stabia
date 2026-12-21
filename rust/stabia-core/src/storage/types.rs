@@ -1,6 +1,7 @@
 /// Shared types used across the storage module.
 /// These mirror the C# types in KodinnCli.Core.Storage, adapted for Rust conventions.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
@@ -252,6 +253,89 @@ pub struct PermissionRecord {
 }
 
 // ===========================================================================
+// DailyUsageStats
+// ===========================================================================
+
+/// Aggregated usage statistics for a single day.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DailyUsageStats {
+    /// Total input tokens consumed on this day.
+    pub total_input_tokens: u32,
+    /// Total output tokens generated on this day.
+    pub total_output_tokens: u32,
+    /// Total cost reported for this day.
+    pub total_cost_usd: f64,
+    /// Number of usage entries recorded today.
+    pub request_count: u32,
+}
+
+// ===========================================================================
+// UsageEntry (provider-level token tracking)
+// ===========================================================================
+
+/// One provider-reported usage event — tokens and cost per API call.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsageEntry {
+    pub id: String,
+    pub provider: String,
+    pub model: String,
+    pub input_tokens: u32,
+    pub output_tokens: u32,
+    pub total_cost_usd: f64,
+    pub timestamp: DateTime<Utc>,
+    #[serde(default = "default_currency")]
+    pub currency: String,
+}
+
+fn default_currency() -> String { "USD".to_string() }
+
+// ===========================================================================
+// EventRecord
+// ===========================================================================
+
+/// A buffered event ready to be flushed to the history.jsonl archive.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventRecord {
+    pub event_type: String,
+    pub data: serde_json::Value,
+    pub timestamp: DateTime<Utc>,
+}
+
+// ===========================================================================
+// StorageError
+// ===========================================================================
+
+/// Errors originating from storage subsystems.
+#[derive(thiserror::Error, Debug)]
+pub enum StorageError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("Database error: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("Configuration error: {0}")]
+    Config(String),
+    #[error("Log rotation failed: {0}")]
+    Rotation(String),
+    #[error("Internal error: {0}")]
+    Internal(String),
+}
+
+/// Convenience alias: `Result<T, StorageError>`.
+pub type StorageResult<T> = std::result::Result<T, StorageError>;
+
+impl From<String> for StorageError {
+    fn from(s: String) -> Self {
+        Self::Internal(s)
+    }
+}
+
+impl From<&str> for StorageError {
+    fn from(s: &str) -> Self {
+        Self::Internal(s.to_string())
+    }
+}
+
+// ===========================================================================
 // AppSetting
 // ===========================================================================
 
@@ -313,10 +397,15 @@ impl FilePaths {
     }
 
     /// Ensure all needed directories exist. Returns Err on I/O failure.
-    pub fn ensure_created(&self) -> Result<()> {
+    pub fn ensure_created(&self) -> anyhow::Result<()> {
         std::fs::create_dir_all(self.logs_dir())?;
         std::fs::create_dir_all(self.config_dir())?;
         Ok(())
+    }
+
+    /// Path to the SQLite history database.
+    pub fn history_db_path(&self) -> PathBuf {
+        self.data_dir().join("history.db")
     }
 }
 
