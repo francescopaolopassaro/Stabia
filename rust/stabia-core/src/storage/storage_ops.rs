@@ -8,7 +8,6 @@
 ///
 /// Each struct carries doc comments referencing its C# counterpart.
 
-use std::fmt;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter};
 use std::path::{Path, PathBuf};
@@ -49,10 +48,7 @@ pub fn rotate_if_needed(log_path: &Path, max_bytes: u64) -> anyhow::Result<()> {
     }
 
     // Generate rotated filename with timestamp
-    let timestamp = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
+    let timestamp = chrono::Utc::now().timestamp();
     let rotated_name = format!(
         "{}.{}.log",
         log_path.file_stem().unwrap_or_default().to_str().unwrap_or("log"),

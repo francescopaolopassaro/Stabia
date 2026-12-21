@@ -13,24 +13,26 @@
 /// - **DirTree** — recursively lists directory tree structure
 /// - **CreateDir** — creates directories including parents
 /// - **DeleteFile** — deletes files or directories
-/// - **RenameFile** — renames or moves files/directives
+/// - **RenameFile** — renames or moves files and directories
 
 use anyhow::anyhow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
 use std::time::Duration;
 
+use async_trait::async_trait;
 use serde_json::Value;
 use tokio::fs;
+use tokio::io::{AsyncRead, AsyncReadExt, BufReader};
+use tokio::process::Command;
 use tokio::time::timeout;
+use walkdir::WalkDir;
 
 use super::exec_context::{AdmissionLevel, ExecContext, ProgressMessage};
-use super::process_runner::{execute_shell, MAX_CAPTURED_CHARS, ProcessResult, RunSpec};
-use super::tool_registry::RunResult;
+use super::process_runner::{execute_shell, merge_env, MAX_CAPTURED_CHARS, ProcessResult, RunSpec};
+use super::tool_registry::{RunResult, Tool};
 use crate::jobs::tool::ExecutedJob;
-use super::tool_registry::Tool;
 
 // ─── Constants ──────────────────────────────────────────────────────────────────────────────────
 
@@ -228,7 +230,7 @@ impl Tool for FileRead {
             return Ok(RunResult::Completed(error_job(
                 self.name(),
                 &input,
-                format!("File exceeds maximum size ({:>N} > {:>N} bytes)", 
+                format!("File exceeds maximum size ({} > {} bytes)", 
                     content.len(), max_size),
             )));
         }
@@ -478,7 +480,7 @@ impl Tool for FileReplace {
                         let old_len = match_.as_str().len();
                         modified.replace_range(match_.start()..match_.end(), replacement);
                         let delta = replacement.len() as isize - old_len as isize;
-                        changes_made.push(format!("Replaced 1 occurrence of '{}' (+{:>N} chars)", 
+                        changes_made.push(format!("Replaced 1 occurrence of '{}' (+{} chars)", 
                             find, delta));
                     }
                 }
@@ -486,7 +488,7 @@ impl Tool for FileReplace {
                     let count = re.find_iter(&modified).count();
                     modified = re.replace_all(&modified, replacement).into_owned();
                     let delta = (modified.len() as isize - content.len() as isize) / count as isize;
-                    changes_made.push(format!("Replaced {} occurrences of '{}' (+{:>N} chars)", 
+                    changes_made.push(format!("Replaced {} occurrences of '{}' (+{} chars)", 
                         count, find, delta));
                 }
             }
