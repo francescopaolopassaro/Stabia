@@ -252,7 +252,7 @@ mod tests {
     async fn a_colleague_learns_is_renamed_and_forgotten() {
         let home = std::env::temp_dir().join(format!("stabia-colleagues-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
-        let (all, shield) = (Colleagues::new(&home), Shield::new(PrivacyConfig::default()).unwrap());
+        let (all, shield) = (Colleagues::new(&home), Shield::new(PrivacyConfig { enabled: true, ..Default::default() }).unwrap());
         assert!(all.keep("../x", "general").is_err());
         all.keep("Ada", "review").unwrap();
         all.record("ada", "proj", "write to mario.rossi@example.com", "done", &shield).unwrap();
