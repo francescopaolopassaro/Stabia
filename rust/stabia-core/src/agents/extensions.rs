@@ -19,7 +19,7 @@ use tokio::io::AsyncWriteExt;
 use crate::jobs::builtin_tools::shell_program;
 use crate::jobs::{RunResult, Tool};
 use crate::jobs::{ExecContext, ExecutedJob};
-use crate::mcp::client::{McpClient, StdioTransport};
+use crate::mcp::{HttpTransport, McpClient, StdioTransport};
 
 /// Whoever can answer the agent's questions.
 #[async_trait]
@@ -205,9 +205,48 @@ impl Tool for SkillTool {
 
 #[derive(Deserialize)]
 struct McpServer {
+    /// A program that speaks MCP on its standard input and output.
+    #[serde(default)]
     command: Vec<String>,
     #[serde(default)]
     env: HashMap<String, String>,
+    /// Or the address of a server over HTTP.
+    #[serde(default)]
+    url: Option<String>,
+    /// Sent with every request; `${NAME}` is taken from the environment, so no token is written.
+    #[serde(default)]
+    headers: HashMap<String, String>,
+}
+
+/// `${NAME}` replaced by the environment variable.
+fn expand(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("${") {
+        let Some(end) = rest[start..].find('}').map(|e| start + e) else { break };
+        out.push_str(&rest[..start]);
+        out.push_str(&std::env::var(&rest[start + 2..end]).unwrap_or_default());
+        rest = &rest[end + 1..];
+    }
+    out + rest
+}
+
+fn client(settings: McpServer) -> Result<McpClient, String> {
+    let Some(address) = settings.url else {
+        if settings.command.is_empty() {
+            return Err("it has neither a command nor a url".into());
+        }
+        let transport = StdioTransport::new(settings.command).with_environment(settings.env);
+        return Ok(McpClient::new(Box::new(transport)));
+    };
+    let url = url::Url::parse(&address).map_err(|e| format!("bad url: {e}"))?;
+    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if url.scheme() != "https" && !(url.scheme() == "http" && local) {
+        return Err("an address outside this machine must be https".into());
+    }
+    let mut transport = HttpTransport::new(url);
+    transport.with_headers(settings.headers.into_iter().map(|(k, v)| (k, expand(&v))));
+    Ok(McpClient::new(Box::new(transport)))
 }
 
 /// `mcp.json` of the user's folder.
@@ -257,8 +296,13 @@ pub(crate) async fn mcp_tools(file: &Path) -> (Vec<Box<dyn Tool>>, Vec<String>) 
         Err(_) => return (tools, problems),
     };
     for (server, settings) in config.servers {
-        let transport = StdioTransport::new(settings.command).with_environment(settings.env);
-        let mut client = McpClient::new(Box::new(transport)).with_timeout(Duration::from_secs(60));
+        let mut client = match client(settings) {
+            Ok(client) => client.with_timeout(Duration::from_secs(60)),
+            Err(e) => {
+                problems.push(format!("MCP server '{server}': {e}"));
+                continue;
+            }
+        };
         if !client.connect().await {
             problems.push(format!("MCP server '{server}' did not start"));
             continue;

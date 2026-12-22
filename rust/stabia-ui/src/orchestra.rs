@@ -203,6 +203,20 @@ fn bots(app: &mut App, rest: &[&str], argument: &str) {
     }
 }
 
+/// Runs the bots whose schedule holds this minute.
+pub(crate) fn run_scheduled(app: &mut App, now: chrono::DateTime<chrono::Local>) {
+    // Tests must not start the user's bots.
+    if cfg!(test) {
+        return;
+    }
+    let store = Bots::new(&settings::home());
+    for bot in store.load() {
+        if stabia_core::agents::cron::matches(&bot.cron, now) == Some(true) {
+            dispatch(app, &store, &[bot.handle.as_str()], "");
+        }
+    }
+}
+
 /// Starts each bot in the background on `request`.
 fn dispatch(app: &mut App, store: &Bots, handles: &[&str], request: &str) {
     let found: Option<Vec<_>> = handles.iter().map(|h| store.find(h)).collect();

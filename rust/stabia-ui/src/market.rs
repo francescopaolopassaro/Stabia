@@ -133,6 +133,10 @@ fn mcp(app: &mut App, rest: &[&str]) {
             let list = if lines.is_empty() { "No MCP server.".to_string() } else { lines.join("\n") };
             app.info(format!("{list}\n/mcp add NAME COMMAND [ARGS] · remove NAME · reload (in {})", file.display()));
         }
+        ["add", name, url] if url.starts_with("http://") || url.starts_with("https://") => {
+            config["servers"][*name] = json!({"url": url});
+            save(app, &config, format!("MCP server '{name}' added over HTTP; add headers in mcp.json if it needs a token."));
+        }
         ["add", name, command @ ..] if !command.is_empty() => {
             config["servers"][*name] = json!({"command": command});
             save(app, &config, format!("MCP server '{name}' added: new tabs start it."));

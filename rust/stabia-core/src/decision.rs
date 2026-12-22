@@ -19,8 +19,8 @@ use crate::model_market as market;
 pub const REPOSITORY: &str = "convaiinnovations/laya";
 /// name, folder in the repository, what it is.
 pub const MODELS: [(&str, &str, &str); 3] = [
-    ("multilingual", "multilingual", "many languages, ~650 MB"),
     ("typed-decisions", "typed-decisions", "English, typed decisions, ~850 MB"),
+    ("multilingual", "multilingual", "many languages, ~650 MB; DesireeIA 0.4.9 does not load its tokenizer"),
     ("base", "", "English, ~850 MB"),
 ];
 const FILES: [&str; 4] = ["rl_agent_config.json", "encoder/config.json", "tokenizer/tokenizer.json", "model.safetensors"];
@@ -41,7 +41,7 @@ pub struct DecisionConfig {
 
 impl Default for DecisionConfig {
     fn default() -> Self {
-        Self { enabled: false, model: "multilingual".into(), min_confidence: 0.6, risk: true, routing: true, tool_pick: false, triage: true }
+        Self { enabled: false, model: "typed-decisions".into(), min_confidence: 0.6, risk: true, routing: true, tool_pick: false, triage: true }
     }
 }
 

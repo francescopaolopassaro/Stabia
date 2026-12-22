@@ -58,6 +58,23 @@ pub fn installed() -> Vec<(&'static str, PathBuf)> {
     wanted
 }
 
+/// What this machine needs besides: Chrome will not start as root with its sandbox (containers,
+/// CI), and `STABIA_BROWSER_ARGS` adds anything else.
+fn extra_arguments() -> Vec<String> {
+    let mut extra: Vec<String> = std::env::var("STABIA_BROWSER_ARGS")
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    let root = cfg!(target_os = "linux")
+        && std::fs::read_to_string("/proc/self/status")
+            .is_ok_and(|s| s.lines().any(|l| l.strip_prefix("Uid:").is_some_and(|u| u.split_whitespace().nth(1) == Some("0"))));
+    if root {
+        extra.extend(["--no-sandbox".to_string(), "--disable-dev-shm-usage".to_string()]);
+    }
+    extra
+}
+
 /// The endpoints already listening for DevTools on the usual ports.
 pub async fn discover() -> Vec<String> {
     let mut live = Vec::new();
@@ -262,6 +279,7 @@ impl Browser {
                     .args(["--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--window-size=1280,900"])
                     .arg(format!("--user-data-dir={}", profile.display()))
                     .arg(if headed { "--new-window" } else { "--headless=new" })
+                    .args(extra_arguments())
                     .arg("about:blank")
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())

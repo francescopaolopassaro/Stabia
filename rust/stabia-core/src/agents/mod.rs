@@ -2,6 +2,8 @@
 
 mod agent;
 pub mod background;
+pub mod cron;
+pub mod shells;
 pub mod bots;
 pub mod team;
 pub mod checkpoints;

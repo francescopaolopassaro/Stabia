@@ -53,10 +53,10 @@ Details in [INSTALL.md](INSTALL.md).
 ## ✨ Features
 
 ### 🧠 Decisions on your machine
-Small non-generative models ([Laya](https://huggingface.co/convaiinnovations/laya), run by DesireeIA) pick among options with a probability. Stabia uses them to flag risky commands, route a task to the right specialist, suggest the next tool and grade failures. They **only add caution or hints: they never approve anything**.
+Small non-generative models ([Laya](https://huggingface.co/convaiinnovations/laya), run by DesireeIA) pick among options with a probability. Stabia uses them to flag risky commands, route a task to the right specialist, suggest the next tool and grade failures. They **only add caution or hints: they never approve anything**. Measured: 14 ms a decision on the GPU; 5 of 6 sample commands classified correctly, so treat it as advice, not as a guard.
 
 ```text
-/decision download multilingual
+/decision download typed-decisions
 /decision on
 ```
 
@@ -81,7 +81,8 @@ Files and shell · web search · GitHub (`gh`) · 190+ ready-made **ops** (git, 
 
 ### 🔒 Private and careful
 - European identifiers (IBAN, fiscal codes, cards, phones…) validated by check digit, masked before a cloud model sees them and restored in the answer.
-- Commands and writes ask first. `Shift+Tab` cycles **ask → accept edits → plan → auto**.
+- Commands and writes ask first. `Shift+Tab` cycles **ask → accept edits → plan → auto**. In **auto** nothing is asked, in any folder: use it where you accept that.
+- Long tasks compact themselves between steps and keep track of the files and commands in hand.
 - `/rewind` takes back a turn's file changes. `/tpm` limits each provider. A watchdog retries stalled requests.
 - Keys are stored sealed.
 
@@ -109,6 +110,7 @@ cargo test --release -p stabia-core --test bench -- --ignored --nocapture
 | Local model (Qwen 2.5 0.5B Q4, CUDA): load | 0.7 s |
 | Local model: first token, warm | 113 ms |
 | Local model: generation | ~220 tokens/s |
+| Local decision (Laya typed-decisions, CUDA) | ~14 ms |
 
 Medians on the machine above; yours will differ.
 

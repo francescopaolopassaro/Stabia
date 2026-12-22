@@ -59,6 +59,8 @@ pub struct PermissionPolicy {
     trust_override: bool,
     /// False when the shell's syntax is not the one analysed here.
     posix_shell: bool,
+    /// Folders besides the project that may be read without asking.
+    read_folders: Vec<PathBuf>,
 }
 
 impl PermissionPolicy {
@@ -71,6 +73,7 @@ impl PermissionPolicy {
             edits: RwLock::new(edits),
             trust_override: false,
             posix_shell: true,
+            read_folders: Vec::new(),
         }
     }
 
@@ -103,6 +106,16 @@ impl PermissionPolicy {
 
     pub fn set_edits(&self, mode: EditMode) {
         *self.edits.write().unwrap_or_else(|e| e.into_inner()) = mode;
+    }
+
+    /// Lets these folders be read too, for this run only.
+    pub fn with_read_folders(mut self, folders: &[PathBuf]) -> Self {
+        self.read_folders = folders
+            .iter()
+            .filter_map(|f| std::path::absolute(f).ok())
+            .map(|f| real_path(Path::new("."), &f))
+            .collect();
+        self
     }
 
     pub fn can_be_trusted(&self) -> bool {
@@ -173,6 +186,15 @@ impl PermissionPolicy {
                 }
                 requests
             }
+            // A command left running is a command.
+            "background" if args["action"] == "start" => self.requests_for("shell_execute", args),
+            "worktree" if args["action"] == "create" || args["action"] == "remove" => {
+                match crate::tools::worktree::arguments(args) {
+                    Ok(words) => self.requests_for("shell_execute", &mut serde_json::json!({"command": format!("git {}", words.join(" "))})),
+                    Err(_) => Vec::new(),
+                }
+            }
+            "background" | "worktree" => Vec::new(),
             "shell_execute" => {
                 let mut request = self.shell(args);
                 if let Some(folder) = &request.run_folder {
@@ -280,6 +302,13 @@ impl PermissionPolicy {
 
     pub fn is_silently_allowed(&self, request: &PermissionRequest) -> bool {
         use PermissionKind::{FileRead, FileWrite, Shell};
+        if request.kind == FileRead
+            && !request.removes_source
+            && request.always_rule.is_some()
+            && self.read_folders.iter().any(|f| contains(f, Path::new(&request.display)))
+        {
+            return true;
+        }
         if self.allows_silent_files(request)
             && (request.kind == FileRead
                 || (request.kind == FileWrite && self.edits() == EditMode::AcceptEdits))

@@ -27,6 +27,10 @@ use stabia_core::agents::team::Board;
 use stabia_core::browser::BrowserTool;
 use crate::remote;
 use crate::roles;
+use crate::overrides;
+use crate::orchestra;
+use stabia_core::agents::cron::Cron;
+use stabia_core::llm::failover::FailoverRouter;
 use std::collections::HashMap;
 use crate::local;
 use stabia_core::agents::cognition::Cognition;
@@ -68,6 +72,10 @@ pub struct Options {
     pub intro: bool,
     /// Take up the last conversation of this folder.
     pub resume_last: bool,
+    /// Take up this conversation, by id.
+    pub resume: Option<String>,
+    /// With `resume`: go on in a copy, leaving the original as it was.
+    pub fork: bool,
 }
 
 pub(crate) enum Msg {
@@ -327,6 +335,8 @@ pub(crate) struct Chat {
     pub checkpoints: Checkpoints,
     pub board: Board,
     pub browser: BrowserTool,
+    /// Prompts scheduled by the agent of this tab.
+    pub cron: Cron,
     /// Set with `/tag` and `/color`.
     pub label: String,
     pub color: Option<usize>,
@@ -495,6 +505,8 @@ pub(crate) struct App {
     pub chats: Vec<Chat>,
     pub active: usize,
     next_id: u64,
+    /// The last minute in which the bots' schedules were read.
+    bots_minute: i64,
     pub router: Arc<FreeRouter>,
     rules: Arc<PermissionRulesStore>,
     pub root: PathBuf,
@@ -609,6 +621,26 @@ pub(crate) fn provider_at(
     router: &Arc<FreeRouter>,
     saved: &Settings,
 ) -> Result<Arc<dyn LlmProvider>, String> {
+    let effort = overrides::get().effort.as_deref();
+    let provider = provider_exact(id, model, base_url, effort.or(level), router, saved)?;
+    // `--fallback-model`: tried when the first one fails before answering.
+    let set = overrides::get();
+    let second = set.fallback_provider.as_deref().unwrap_or(id);
+    if (set.fallback_provider.is_none() && set.fallback_model.is_none()) || (second == id && set.fallback_model.as_deref() == model) {
+        return Ok(provider);
+    }
+    let fallback = provider_exact(second, set.fallback_model.as_deref(), None, effort.or(level), router, saved)?;
+    Ok(Arc::new(FailoverRouter::new(vec![Box::new(roles::Held(provider)), Box::new(roles::Held(fallback))])))
+}
+
+fn provider_exact(
+    id: &str,
+    model: Option<&str>,
+    base_url: Option<&str>,
+    level: Option<&str>,
+    router: &Arc<FreeRouter>,
+    saved: &Settings,
+) -> Result<Arc<dyn LlmProvider>, String> {
     let mut config = model_config(id, model, base_url, saved)?;
     if config.kind == ProviderKind::FreeRouter {
         // Shared with `/freerouter`, so that what is set up there is used at once.
@@ -665,7 +697,9 @@ impl App {
         let edits = self.rules.edit_mode(&self.root).unwrap_or_default();
         let (_, _, posix) = shell_program();
         let policy = Arc::new(
-            PermissionPolicy::new(self.root.clone(), Arc::clone(&self.rules), edits).with_posix_shell(posix),
+            PermissionPolicy::new(self.root.clone(), Arc::clone(&self.rules), edits)
+                .with_posix_shell(posix)
+                .with_read_folders(&overrides::get().add_dirs),
         );
         let mut tools = ToolRegistry::new(self.root.clone());
         register_builtins(&mut tools);
@@ -688,6 +722,7 @@ impl App {
         let provider = self.wrapped(provider_id, provider);
         let board = Board::default();
         let browser = BrowserTool::default();
+        let cron = Cron::default();
         let aside = Arc::clone(&provider);
         let (jobs, checkpoints) = (Jobs::default(), Checkpoints::default());
         let mut prompt = system_prompt(&self.root, trusted);
@@ -701,6 +736,7 @@ impl App {
             prompt.push_str("\n\n");
             prompt.push_str(TERSE);
         }
+        let prompt = overrides::prompt(prompt);
         let inbox = Inbox::default();
         let mut agent = Agent::new(
             provider,
@@ -726,6 +762,7 @@ impl App {
         if !cfg!(test) {
             agent = agent.with_mcp(home.join("mcp.json"));
         }
+        agent = overrides::apply(agent).with_cron(cron.clone());
         let mut stats = Stats::new(window);
         if let Some(problem) = &problem {
             stats.log(problem);
@@ -752,6 +789,7 @@ impl App {
             checkpoints,
             board,
             browser,
+            cron: cron.clone(),
             label: String::new(),
             color: None,
             ledger: (!cfg!(test)).then(|| (home.join("usage.jsonl"), self.root.display().to_string())),
@@ -896,6 +934,26 @@ impl App {
         }
     }
 
+    /// Sends what is scheduled for this minute: each tab its own prompts, and the bots with a
+    /// schedule. Only while Stabia is open.
+    pub fn run_due(&mut self) {
+        let now = chrono::Local::now();
+        let front = self.active;
+        for at in 0..self.chats.len() {
+            for prompt in self.chats[at].cron.due(now) {
+                self.active = at;
+                let shown = format!("⏰ {prompt}");
+                self.ask_agent(prompt, shown);
+            }
+        }
+        self.active = front;
+        let minute = now.timestamp().div_euclid(60);
+        if self.bots_minute != minute {
+            self.bots_minute = minute;
+            orchestra::run_scheduled(self, now);
+        }
+    }
+
     /// Takes up what reached an idle tab's inbox.
     fn run_waiting(&mut self, at: usize) {
         let chat = &self.chats[at];
@@ -1023,6 +1081,12 @@ impl App {
             Ok(id) => chat.session = id,
             Err(e) => chat.stats.log(&format!("the session could not be saved: {e}")),
         }
+    }
+
+    /// What is said from here on is saved apart from the conversation resumed.
+    pub fn fork_session(&mut self) {
+        self.session = None;
+        self.info("Forked: the original conversation stays as it was.");
     }
 
     /// Puts a saved conversation in the tab in front.
@@ -1592,6 +1656,7 @@ impl App {
             chats: Vec::new(),
             active: 0,
             next_id: 0,
+            bots_minute: 0,
             router,
             rules: Arc::new(PermissionRulesStore::open(home.join("permissions.json"))),
             root,
@@ -1631,7 +1696,12 @@ impl App {
         let first = app.chat(&chosen, provider);
         app.chats.push(first);
         app.apply_roles();
-        if options.resume_last {
+        if let Some(id) = &options.resume {
+            app.resume(id);
+            if options.fork {
+                app.fork_session();
+            }
+        } else if options.resume_last {
             let last = app.sessions.as_ref().and_then(|s| s.list(&app.root).ok()?.into_iter().next());
             match last {
                 Some(found) => app.resume(&found.id),
@@ -1718,6 +1788,7 @@ pub async fn run(options: Options) -> anyhow::Result<()> {
         }
         crate::dock::refresh(&mut app);
         app.hear_peers();
+        app.run_due();
         if let Err(e) = terminal.draw(|frame| view::draw(frame, &mut app)) {
             break Err(e.into());
         }

@@ -33,8 +33,125 @@ struct Args {
     /// Skip the entrance of the wasp
     #[arg(long)]
     no_intro: bool,
+    /// Take up this conversation, by id (see /sessions)
+    #[arg(short = 'r', long = "resume")]
+    session: Option<String>,
+    /// With --resume: go on in a copy, leaving the original as it was
+    #[arg(long)]
+    fork_session: bool,
+    /// Instructions in place of Stabia's own
+    #[arg(long)]
+    system_prompt: Option<String>,
+    #[arg(long, conflicts_with = "system_prompt")]
+    system_prompt_file: Option<std::path::PathBuf>,
+    /// Instructions added to the system prompt
+    #[arg(long)]
+    append_system_prompt: Option<String>,
+    #[arg(long, conflicts_with = "append_system_prompt")]
+    append_system_prompt_file: Option<std::path::PathBuf>,
+    /// Only these tools (comma separated; a trailing * matches the rest of a name)
+    #[arg(long, value_delimiter = ',')]
+    allowed_tools: Option<Vec<String>>,
+    /// Never these tools
+    #[arg(long, value_delimiter = ',')]
+    disallowed_tools: Vec<String>,
+    /// A folder besides the project that may be read
+    #[arg(long)]
+    add_dir: Vec<std::path::PathBuf>,
+    /// MCP servers from this file instead of ~/.stabia/mcp.json
+    #[arg(long)]
+    mcp_config: Option<std::path::PathBuf>,
+    /// Used when the model fails before answering
+    #[arg(long)]
+    fallback_model: Option<String>,
+    #[arg(long)]
+    fallback_provider: Option<String>,
+    /// How much the model thinks, when it can be told
+    #[arg(long)]
+    effort: Option<String>,
+    /// With -p: a JSON Schema the answer must match, or a file holding it
+    #[arg(long)]
+    json_schema: Option<String>,
+    /// With -p: run apart and write the answer to a log
+    #[arg(long, visible_alias = "bg", requires = "prompt")]
+    background: bool,
+    /// Work in another folder
+    #[arg(long)]
+    cwd: Option<std::path::PathBuf>,
+    /// Work in a new git worktree of this name
+    #[arg(long)]
+    worktree: Option<String>,
+    /// Trust the folder: its commands, agents and skills are loaded
+    #[arg(long)]
+    trust: bool,
+    /// The same as --permission-mode auto: nothing is asked
+    #[arg(long)]
+    dangerously_skip_permissions: bool,
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+/// The text of an option, or of the file the option names.
+fn text_or_file(text: Option<String>, file: Option<std::path::PathBuf>) -> anyhow::Result<Option<String>> {
+    Ok(match file {
+        Some(file) => Some(std::fs::read_to_string(&file).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?),
+        None => text,
+    })
+}
+
+/// Moves where the options say, before anything reads the folder.
+fn go_to(args: &Args) -> anyhow::Result<()> {
+    if let Some(folder) = &args.cwd {
+        std::env::set_current_dir(folder).map_err(|e| anyhow::anyhow!("--cwd {}: {e}", folder.display()))?;
+    }
+    if let Some(name) = &args.worktree {
+        if !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) {
+            anyhow::bail!("--worktree takes letters, digits, - and _");
+        }
+        let top = std::process::Command::new("git").args(["rev-parse", "--show-toplevel"]).output()?;
+        anyhow::ensure!(top.status.success(), "--worktree needs a git repository");
+        let top = std::path::PathBuf::from(String::from_utf8_lossy(&top.stdout).trim());
+        let folder = top.join(".stabia").join("worktrees").join(name);
+        if !folder.is_dir() {
+            let branch = format!("stabia/{name}");
+            let made = std::process::Command::new("git")
+                .args(["worktree", "add", "-b", &branch])
+                .arg(&folder)
+                .status()?;
+            anyhow::ensure!(made.success(), "git could not create the worktree");
+        }
+        std::env::set_current_dir(&folder)?;
+    }
+    Ok(())
+}
+
+/// The same command without `--background`, apart from this terminal.
+fn in_background() -> anyhow::Result<()> {
+    let folder = std::env::temp_dir().join("stabia-background");
+    std::fs::create_dir_all(&folder)?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis();
+    let log = folder.join(format!("{stamp}.log"));
+    let out = std::fs::File::create(&log)?;
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command
+        .args(std::env::args_os().skip(1).filter(|a| a != "--background" && a != "--bg"))
+        .stdin(std::process::Stdio::null())
+        .stdout(out.try_clone()?)
+        .stderr(out);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        command.creation_flags(0x0000_0008 | 0x0000_0200);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let child = command.spawn()?;
+    println!("Running apart (process {}). Output: {}", child.id(), log.display());
+    Ok(())
 }
 
 #[derive(Subcommand)]
@@ -92,7 +209,32 @@ async fn provider(command: ProviderCommand) -> Result<String, String> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let args = Args::parse();
+    let mut args = Args::parse();
+    if args.background {
+        return in_background();
+    }
+    go_to(&args)?;
+    if args.trust {
+        stabia_ui::trust_folder().map_err(anyhow::Error::msg)?;
+    }
+    if args.dangerously_skip_permissions {
+        args.permission_mode = Some("auto".into());
+    }
+    stabia_ui::set_overrides(stabia_ui::Overrides {
+        system_prompt: text_or_file(args.system_prompt.take(), args.system_prompt_file.take())?,
+        append_system_prompt: text_or_file(args.append_system_prompt.take(), args.append_system_prompt_file.take())?,
+        allowed_tools: args.allowed_tools.take(),
+        disallowed_tools: std::mem::take(&mut args.disallowed_tools),
+        add_dirs: std::mem::take(&mut args.add_dir),
+        mcp_config: args.mcp_config.take().map(std::path::absolute).transpose()?,
+        fallback_provider: args.fallback_provider.take(),
+        fallback_model: args.fallback_model.take(),
+        effort: args.effort.take(),
+    });
+    let json_schema = match args.json_schema.take() {
+        Some(text) if std::path::Path::new(&text).is_file() => Some(std::fs::read_to_string(text)?),
+        other => other,
+    };
     match args.command {
         Some(Command::Provider(command)) => {
             println!("{}", provider(command).await.map_err(anyhow::Error::msg)?);
@@ -118,6 +260,8 @@ async fn main() -> anyhow::Result<()> {
                 format: "stream-json".into(),
                 mode: args.permission_mode,
                 max_turns: args.max_turns,
+                json_schema: None,
+                resume: args.session,
             };
             return stabia_ui::serve(job).await.map_err(anyhow::Error::msg);
         }
@@ -132,6 +276,8 @@ async fn main() -> anyhow::Result<()> {
             format: args.output_format,
             mode: args.permission_mode,
             max_turns: args.max_turns,
+            json_schema,
+            resume: args.session,
         };
         let completed = stabia_ui::run_headless(job).await.map_err(anyhow::Error::msg)?;
         std::process::exit(i32::from(!completed));
@@ -145,6 +291,8 @@ async fn main() -> anyhow::Result<()> {
         base_url: args.base_url,
         intro: !args.no_intro,
         resume_last: args.resume,
+        resume: args.session,
+        fork: args.fork_session,
     })
     .await
 }

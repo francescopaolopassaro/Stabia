@@ -24,6 +24,8 @@ use stabia_core::permissions::{
 
 use crate::app::{model_config, provider_for, system_prompt, window_for};
 use stabia_core::llm::catalog::ProviderKind;
+use crate::overrides;
+use crate::sessions::Store;
 use crate::settings::{self, Settings};
 
 pub struct Headless {
@@ -36,6 +38,10 @@ pub struct Headless {
     /// `always-ask`, `accept-edits`, `plan` or `auto`.
     pub mode: Option<String>,
     pub max_turns: usize,
+    /// The shape of the answer, as JSON Schema.
+    pub json_schema: Option<String>,
+    /// A saved conversation to go on with, by id.
+    pub resume: Option<String>,
 }
 
 struct Printer(bool);
@@ -81,7 +87,11 @@ pub(crate) fn build(job: &Headless, gate: Arc<PermissionGate>, sink: Arc<dyn Age
     };
     let rules = Arc::new(PermissionRulesStore::open(home.join("permissions.json")));
     let (_, _, posix) = shell_program();
-    let policy = Arc::new(PermissionPolicy::new(root.clone(), rules, edits).with_posix_shell(posix));
+    let policy = Arc::new(
+        PermissionPolicy::new(root.clone(), rules, edits)
+            .with_posix_shell(posix)
+            .with_read_folders(&overrides::get().add_dirs),
+    );
     let trusted = policy.trust() == TrustState::Trusted;
     let mut tools = ToolRegistry::new(root.clone());
     register_builtins(&mut tools);
@@ -101,7 +111,7 @@ pub(crate) fn build(job: &Headless, gate: Arc<PermissionGate>, sink: Arc<dyn Age
             (role, Arc::new(Guarded::new(masked, Arc::clone(&guard), false)) as Arc<dyn LlmProvider>)
         })
         .collect();
-    let mut agent = Agent::new(provider, tools, policy, gate, sink, system_prompt(&root, trusted))
+    let mut agent = Agent::new(provider, tools, policy, gate, sink, overrides::prompt(system_prompt(&root, trusted)))
         .with_max_turns(job.max_turns)
         .with_context_window(window_for(&chosen, &router))
         .with_hooks(Hooks::load(&home)?)
@@ -112,7 +122,7 @@ pub(crate) fn build(job: &Headless, gate: Arc<PermissionGate>, sink: Arc<dyn Age
         .with_cognition(Arc::new(Cognition::for_project(&home, &root)))
         .with_decisions(Arc::new(Decisions::open(&home)));
     agent.set_roles(roles);
-    Ok(agent)
+    Ok(overrides::apply(agent))
 }
 
 pub async fn run(job: Headless) -> Result<bool, String> {
@@ -121,13 +131,40 @@ pub async fn run(job: Headless) -> Result<bool, String> {
     }
     let printer = Arc::new(Printer(job.format == "stream-json"));
     let mut agent = build(&job, Arc::new(PermissionGate::new(DenyAll)), printer)?;
-    let result = agent.send(job.prompt.clone(), Default::default()).await.map_err(|e| e.to_string())?;
+    let schema = match &job.json_schema {
+        Some(text) => Some(serde_json::from_str::<serde_json::Value>(text).map_err(|e| format!("--json-schema: {e}"))?),
+        None => None,
+    };
+    if let Some(schema) = schema.clone() {
+        agent = agent.with_output_schema(schema);
+    }
+    if let Some(id) = &job.resume {
+        let (_, messages) = Store::open(&settings::home())?.load(id)?;
+        agent.restore(messages);
+    }
+    let mut result = agent.send(job.prompt.clone(), Default::default()).await.map_err(|e| e.to_string())?;
+    // A required shape the model did not give is asked for twice more.
+    for _ in 0..2 {
+        if schema.is_none() || agent.structured().is_some() {
+            break;
+        }
+        let ask = "Give the final answer now by calling structured_output.".to_string();
+        result = agent.send(ask, Default::default()).await.map_err(|e| e.to_string())?;
+    }
+    let structured = agent.structured();
+    if schema.is_some() {
+        match &structured {
+            Some(value) => result.text = value.to_string(),
+            None => return Err("the model did not give an answer matching --json-schema".into()),
+        }
+    }
     let usage = agent.usage();
     match job.format.as_str() {
         "text" => println!("{}", result.text),
         _ => println!(
             "{}",
             json!({"type": "result", "result": result.text, "completed": result.outcome == SendOutcome::Completed,
+                   "structured_output": structured,
                    "input_tokens": usage.prompt_tokens, "output_tokens": usage.completion_tokens})
         ),
     }

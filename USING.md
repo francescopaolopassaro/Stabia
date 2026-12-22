@@ -6,6 +6,7 @@
 
 Write what you want. While it works you can keep writing: the message is read at its next step.
 `Esc` stops a turn. `Shift+Tab` changes when it asks: always ask, accept edits, plan, auto.
+**Auto** asks for nothing, shell commands included, in trusted and untrusted folders alike.
 
 ## Many agents
 

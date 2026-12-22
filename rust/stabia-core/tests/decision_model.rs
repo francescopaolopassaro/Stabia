@@ -8,7 +8,7 @@ use stabia_core::decision::{self, DecisionConfig, Decisions};
 #[ignore = "downloads ~650 MB"]
 async fn the_decision_model_is_downloaded_and_answers() {
     let home = std::path::PathBuf::from(std::env::var("STABIA_DECISION_HOME").expect("set STABIA_DECISION_HOME"));
-    let model = std::env::var("STABIA_DECISION_MODEL").unwrap_or_else(|_| "multilingual".into());
+    let model = std::env::var("STABIA_DECISION_MODEL").unwrap_or_else(|_| "typed-decisions".into());
     decision::download(&home, &model, &|line| println!("{line}")).await.expect("download");
     let engine = Decisions::open(&home);
     let before = engine.config();

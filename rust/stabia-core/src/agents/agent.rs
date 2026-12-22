@@ -18,6 +18,8 @@ use tokio_util::sync::CancellationToken;
 use super::cognition::{self, Cognition};
 use crate::decision::Decisions;
 use super::background::{JobState, Jobs};
+use super::cron::Cron;
+use super::shells::Shells;
 use super::checkpoints::Checkpoints;
 use crate::browser::{BrowserTool, Guardrail};
 use super::team::Board;
@@ -52,6 +54,9 @@ const TEAM_TASK: &str = "team_task";
 const TEAM_DELETE: &str = "team_delete";
 const SEND: &str = "agent_send";
 const BROWSER: &str = "browser";
+const STRUCTURED: &str = "structured_output";
+const BACKGROUND: &str = "background";
+const WORKTREE: &str = "worktree";
 const WORKERS: &str = "workers";
 const COGNITION: &str = "cognition";
 const MEMORY: &str = "memory";
@@ -166,6 +171,16 @@ fn digest(messages: &[ChatMessage], most: usize) -> String {
 }
 
 pub struct Agent {
+    /// Commands left running.
+    shells: Shells,
+    /// Scheduled prompts, when somebody is there to send them.
+    cron: Option<Cron>,
+    /// Tools this session may use (all when `None`) and may not.
+    allowed: Option<Arc<Vec<String>>>,
+    denied: Arc<Vec<String>>,
+    /// The shape the final answer must have, and the answer once given.
+    schema: Option<Value>,
+    structured: std::sync::Mutex<Option<Value>>,
     /// The prompt being worked on.
     request: String,
     /// The size right after the last compaction: it must grow again before another.
@@ -354,6 +369,12 @@ impl Agent {
             browser: None,
             cognition: None,
             all_tools: true,
+            shells: Default::default(),
+            cron: None,
+            allowed: None,
+            denied: Arc::default(),
+            schema: None,
+            structured: Default::default(),
             request: String::new(),
             compacted_to: None,
             roles: Arc::default(),
@@ -408,6 +429,41 @@ impl Agent {
     /// Sub-agents of these types are answered by their own model instead of the lead's.
     pub fn set_roles(&mut self, roles: HashMap<String, Arc<dyn LlmProvider>>) {
         self.roles = Arc::new(roles);
+    }
+
+    /// Limits the tools: a name, or the start of names ending in `*`.
+    pub fn with_tool_filter(mut self, allowed: Option<Vec<String>>, denied: Vec<String>) -> Self {
+        self.allowed = allowed.map(Arc::new);
+        self.denied = Arc::new(denied);
+        self
+    }
+
+    /// The answer is asked for as a call to `structured_output` with this schema.
+    pub fn with_output_schema(mut self, schema: Value) -> Self {
+        self.schema = Some(schema);
+        self
+    }
+
+    /// The last accepted structured answer.
+    pub fn structured(&self) -> Option<Value> {
+        self.structured.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn may_use(&self, name: &str) -> bool {
+        let named = |list: &[String]| {
+            list.iter().any(|p| p == name || p.strip_suffix('*').is_some_and(|start| name.starts_with(start)))
+        };
+        name == STRUCTURED || (self.allowed.as_ref().is_none_or(|a| named(a)) && !named(&self.denied))
+    }
+
+    /// Lets the model schedule prompts; whoever holds `cron` sends what is due.
+    pub fn with_cron(mut self, cron: Cron) -> Self {
+        self.cron = Some(cron);
+        self
+    }
+
+    pub fn shells(&self) -> Shells {
+        self.shells.clone()
     }
 
     pub fn with_browser(mut self, browser: BrowserTool) -> Self {
@@ -747,6 +803,47 @@ impl Agent {
                 &["plan"],
             ));
         }
+        if let Some(schema) = &self.schema {
+            definitions.push(ToolDefinition {
+                name: STRUCTURED.into(),
+                description: "Give the final answer in the required shape. Call it once, when the work is done; do not \
+                              write the answer as text."
+                    .into(),
+                parameters: schema.clone(),
+            });
+        }
+        if self.all_tools {
+            definitions.push(own_definition(
+                BACKGROUND,
+                "Commands left running, for builds, servers and long tests. start command; monitor id (waits for new \
+                 output, only lines matching pattern if given, up to timeout seconds); stop id; list.",
+                serde_json::json!({"action": {"type": "string", "enum": ["start", "monitor", "stop", "list"]},
+                    "command": {"type": "string"}, "id": {"type": "integer"}, "pattern": {"type": "string"},
+                    "timeout": {"type": "integer"}, "max_lines": {"type": "integer"}}),
+                &["action"],
+            ));
+            if self.policy.root().join(".git").exists() {
+                definitions.push(own_definition(
+                    WORKTREE,
+                    "Isolated git worktrees in .stabia/worktrees/NAME, each on branch stabia/NAME.",
+                    serde_json::json!({"action": {"type": "string", "enum": ["create", "list", "status", "remove"]},
+                        "name": {"type": "string"}, "base": {"type": "string"}, "force": {"type": "boolean"}}),
+                    &["action"],
+                ));
+            }
+        }
+        if self.cron.is_some() && self.delegates {
+            definitions.push(own_definition(
+                "cron_create",
+                "Send yourself a prompt later, as if the user typed it. schedule is 5-field cron in local time, e.g. \
+                 \"*/10 * * * *\". recurring=false fires once (reminders). Jobs last while Stabia runs; repeating ones 7 days.",
+                serde_json::json!({"schedule": {"type": "string"}, "prompt": {"type": "string"}, "recurring": {"type": "boolean"}}),
+                &["schedule", "prompt"],
+            ));
+            definitions.push(own_definition("cron_list", "The scheduled prompts.", serde_json::json!({}), &[]));
+            definitions.push(own_definition("cron_delete", "Delete a scheduled prompt by id.", serde_json::json!({"id": {"type": "integer"}}), &["id"]));
+        }
+        definitions.retain(|d| self.may_use(&d.name));
         definitions.sort_by(|a, b| a.name.cmp(&b.name));
         definitions
     }
@@ -1078,10 +1175,24 @@ impl Agent {
         if let (COGNITION, Some(memory)) = (call.name.as_str(), &self.cognition) {
             return outcome(cognition::call(memory, &call.arguments));
         }
+        if !self.may_use(&call.name) {
+            return (false, format!("{} is not available in this session", call.name));
+        }
+        if let (STRUCTURED, Some(schema)) = (call.name.as_str(), &self.schema) {
+            let problems = crate::tools::schema::check(schema, &call.arguments);
+            if problems.is_empty() {
+                *self.structured.lock().unwrap_or_else(|e| e.into_inner()) = Some(call.arguments.clone());
+                return (true, "accepted: end your turn now".into());
+            }
+            return (false, format!("the output does not match the schema:\n{}\nCall structured_output again.", problems.join("\n")));
+        }
         if let (ASK | LEAVE_PLAN, Some(host)) = (call.name.as_str(), &self.host) {
             return self.consult(host.as_ref(), call).await;
         }
         let in_team = self.delegates || self.name != "lead";
+        if let (true, Some(cron)) = (call.name.starts_with("cron_"), &self.cron) {
+            return outcome(cron.call(&call.name, &call.arguments));
+        }
         match call.name.as_str() {
             TEAM_CREATE if self.delegates => return outcome(self.create_team(&call.arguments)),
             TEAM_DELETE if self.delegates => return (true, self.board.delete()),
@@ -1102,14 +1213,17 @@ impl Agent {
         if call.name == TASK && self.delegates {
             return self.run_task(&call.arguments).await;
         }
-        let known = self.tools.get(&call.name).is_some() || (self.all_tools && crate::tools::is_extra(&call.name));
+        let own = self.all_tools && (call.name == BACKGROUND || call.name == WORKTREE);
+        let known = own || self.tools.get(&call.name).is_some() || (self.all_tools && crate::tools::is_extra(&call.name));
         if !known {
             return (false, format!("unknown tool: {}", call.name));
         }
         if !call.arguments.is_object() {
             return (false, "the arguments were not a JSON object".into());
         }
-        if let Err(reason) = self.hooks.before(self.policy.root(), &call.name, &call.arguments).await {
+        // A hook on shell commands sees those left running too.
+        let hooked = if call.name == BACKGROUND && call.arguments["action"] == "start" { "shell_execute" } else { &call.name };
+        if let Err(reason) = self.hooks.before(self.policy.root(), hooked, &call.arguments).await {
             return (false, reason);
         }
         let mut args = call.arguments.clone();
@@ -1131,6 +1245,14 @@ impl Agent {
             approved.push(request.display.clone().into());
         }
         self.checkpoints.before(self.policy.root(), &call.name, &args);
+        if own {
+            return outcome(if call.name == WORKTREE {
+                crate::tools::worktree::call(&args, self.policy.root()).await
+            } else {
+                let folder = args["working_directory"].as_str().map_or_else(|| self.policy.root().to_path_buf(), Into::into);
+                self.shells.call(&args, &folder).await
+            });
+        }
         if extra {
             if call.name == crate::tools::NOTIFY {
                 let message = args["message"].as_str().unwrap_or_default();
@@ -1338,6 +1460,8 @@ impl Agent {
         .with_hooks(self.hooks.clone())
         .with_checkpoints(self.checkpoints.clone());
         child.delegates = false;
+        child.allowed = self.allowed.clone();
+        child.denied = Arc::clone(&self.denied);
         child.roles = Arc::clone(&self.roles);
         child.all_tools = kind.tools.is_none();
         child.board = self.board.clone();

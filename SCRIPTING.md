@@ -6,7 +6,8 @@
 stabia -p "list the TODOs in this folder" --output-format json --permission-mode plan
 ```
 
-Nothing is asked: whatever would need an approval is refused. Exit code 0 when the task completed.
+Nothing is asked: whatever would need an approval is refused, unless `--permission-mode auto`,
+which allows everything. Exit code 0 when the task completed.
 Formats: `text`, `json`, `stream-json`.
 
 ## A conversation: `serve`

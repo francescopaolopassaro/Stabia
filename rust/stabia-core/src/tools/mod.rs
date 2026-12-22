@@ -3,7 +3,9 @@
 
 pub mod computer;
 pub mod ops;
+pub mod schema;
 pub mod web;
+pub mod worktree;
 
 use std::path::Path;
 use std::time::Duration;
