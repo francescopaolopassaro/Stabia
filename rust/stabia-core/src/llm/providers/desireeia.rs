@@ -88,6 +88,35 @@ fn engine_error(e: desireeia::Error) -> ProviderError {
     }
 }
 
+/// The engine's last log lines: its errors only say "see the log".
+static LOG: Mutex<std::collections::VecDeque<String>> = Mutex::new(std::collections::VecDeque::new());
+
+fn listen() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = desireeia::set_logger(Some(std::sync::Arc::new(|line: &str| {
+            tracing::debug!("desireeia: {line}");
+            let mut log = LOG.lock().unwrap_or_else(|e| e.into_inner());
+            if log.len() == 8 {
+                log.pop_front();
+            }
+            log.push_back(line.trim().to_string());
+        })));
+    });
+}
+
+/// `e` with what the engine had written before it.
+fn explained(e: desireeia::Error) -> ProviderError {
+    match engine_error(e) {
+        ProviderError::Unavailable(text) => {
+            let log = LOG.lock().unwrap_or_else(|e| e.into_inner());
+            let lines: Vec<&str> = log.iter().map(String::as_str).filter(|l| !l.is_empty()).collect();
+            ProviderError::Unavailable(format!("{text}\n{}", lines.join("\n")))
+        }
+        other => other,
+    }
+}
+
 fn serve(path: &Path, max_tokens: Option<usize>, jobs: std_mpsc::Receiver<Job>) {
     let mut loaded: Option<(LocalModel, usize)> = None;
     for job in jobs {
@@ -96,12 +125,13 @@ fn serve(path: &Path, max_tokens: Option<usize>, jobs: std_mpsc::Receiver<Job>) 
             continue;
         }
         if loaded.is_none() {
+            listen();
             match LocalModel::load_auto(path, None) {
                 Ok((model, config)) => {
                     loaded = Some((model, max_tokens.unwrap_or(config.max_tokens as usize)));
                 }
                 Err(e) => {
-                    let _ = job.ready.send(Err(engine_error(e)));
+                    let _ = job.ready.send(Err(explained(e)));
                     continue;
                 }
             }
