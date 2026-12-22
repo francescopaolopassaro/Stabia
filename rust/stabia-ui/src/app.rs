@@ -353,6 +353,8 @@ pub(crate) struct Chat {
     /// The same model, for questions asked beside the conversation.
     pub aside: Arc<dyn LlmProvider>,
     pub jobs: Jobs,
+    /// Its commands left running.
+    pub shells: stabia_core::agents::shells::Shells,
     pub checkpoints: Checkpoints,
     pub board: Board,
     pub browser: BrowserTool,
@@ -856,6 +858,7 @@ impl App {
         if let Some(problem) = &problem {
             stats.log(problem);
         }
+        let shells = agent.shells();
         Chat {
             id,
             agent: Some(Box::new(agent)),
@@ -876,6 +879,7 @@ impl App {
             thinking: self.settings.providers.get(provider_id).and_then(|p| p.thinking.clone()),
             aside,
             jobs,
+            shells,
             checkpoints,
             board,
             browser,
