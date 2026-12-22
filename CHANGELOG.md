@@ -2,6 +2,12 @@
 
 ## 0.11
 
+- `/git` is a panel: changes, history with its graph, branches, stashes, tags, remotes, conflicts resolved
+  block by block, git flow.
+- `/edit`: the project tree, files in tabs and an editor that follows what changes on disk. Docks for Git,
+  Files and Sessions.
+- `/advisor`: a second model that comments before the work, on repeated errors, on critical files and before
+  the answer. Ctrl+B moves a running command or sub-agent to the background.
 - Hooks: the events of a session, a prompt, a tool call, a permission, a sub-agent and a compaction; five kinds
   (command, http, prompt, agent, mcp_tool); they can refuse, rewrite a call, add context or send the agent back.
 - `@` completes the files and folders of the project.
