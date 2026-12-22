@@ -39,6 +39,9 @@ agent follows: read what you install.
 {"servers": {"files": {"command": ["npx", "-y", "server-package"], "env": {}}}}
 ```
 
+Servers over HTTP that ask for OAuth: `/mcp add NAME https://...`, then `/mcp login NAME`. The tokens are kept
+encrypted. A server that does not register clients itself needs `"client_id"` in `mcp.json`.
+
 ## Plugins
 
 A folder (installed with `/plugins install`, or given with `--plugin-dir`) with any of `plugin.json`

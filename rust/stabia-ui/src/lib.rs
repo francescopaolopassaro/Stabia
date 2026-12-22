@@ -1,10 +1,13 @@
 //! The terminal interface of Stabia.
 
 mod app;
+mod clipboard;
 mod commands;
 mod dock;
 mod extra;
+mod control;
 mod headless;
+mod lang;
 mod markdown;
 mod prompts;
 mod sessions;
@@ -14,6 +17,7 @@ mod vim;
 mod usage;
 mod admin;
 mod orchestra;
+mod parity;
 mod local;
 mod market;
 mod overrides;

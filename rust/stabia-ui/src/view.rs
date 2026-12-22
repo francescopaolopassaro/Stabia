@@ -706,6 +706,27 @@ fn interface(frame: &mut Frame, app: &mut App, with_avatar: bool) {
     approval(frame, app, main, input.y);
 }
 
+/// A file over everything, with its line numbers.
+fn viewing(frame: &mut Frame, viewer: &crate::parity::Viewer) {
+    use ratatui::widgets::{Block, BorderType, Clear};
+    let area = frame.area();
+    let rows = usize::from(area.height.saturating_sub(2));
+    let width = usize::from(area.width.saturating_sub(2));
+    let text: Vec<ratatui::text::Line> = viewer
+        .lines
+        .iter()
+        .skip(viewer.scroll)
+        .take(rows)
+        .map(|l| ratatui::text::Line::from(l.chars().filter(|c| !c.is_control()).take(width).collect::<String>()))
+        .collect();
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .title(format!(" {} ", viewer.title))
+        .title_bottom(" ↑↓ PgUp PgDn · Esc closes ");
+    frame.render_widget(Clear, area);
+    frame.render_widget(Paragraph::new(text).block(block), area);
+}
+
 pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     let elapsed = app.intro.map(|t| t.elapsed()).filter(|e| *e < INTRO);
     match elapsed {
@@ -715,6 +736,9 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
             shrink(frame, app, elapsed);
         }
         None => interface(frame, app, true),
+    }
+    if let Some(viewer) = &app.viewer {
+        viewing(frame, viewer);
     }
     if elapsed.is_none() {
         crate::theme::apply(app.settings.theme.as_deref().unwrap_or("default"), frame.buffer_mut());

@@ -7,6 +7,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -19,11 +20,13 @@ pub struct SandboxSettings {
     pub writable: Vec<String>,
     /// Seen empty besides the built-in list.
     pub hidden: Vec<String>,
+    /// Contained commands run without asking.
+    pub auto_allow: bool,
 }
 
 impl Default for SandboxSettings {
     fn default() -> Self {
-        Self { enabled: false, network: true, writable: Vec::new(), hidden: Vec::new() }
+        Self { enabled: false, network: true, writable: Vec::new(), hidden: Vec::new(), auto_allow: false }
     }
 }
 
@@ -104,6 +107,39 @@ pub fn wrap(program: PathBuf, args: Vec<String>, root: &Path, folder: &Path) -> 
     all.push(program.to_string_lossy().into_owned());
     all.extend(args);
     (bwrap, all)
+}
+
+/// Set when a contained command changed what runs later, outside the sandbox.
+static TAMPERED: AtomicBool = AtomicBool::new(false);
+
+/// Whether a command contained here may run without asking.
+pub fn allows() -> bool {
+    let settings = load();
+    settings.enabled && settings.auto_allow && bubblewrap().is_some() && !TAMPERED.load(Ordering::SeqCst)
+}
+
+/// `/sandbox review`: the user has looked, contained commands may run without asking again.
+pub fn reviewed() {
+    TAMPERED.store(false, Ordering::SeqCst);
+}
+
+/// What in the project runs later by itself: git's configuration and hooks, and Stabia's own.
+pub fn watched(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files: Vec<PathBuf> = [".git/config", ".gitmodules", ".stabia/hooks.json", ".stabia/mcp.json"].iter().map(|f| root.join(f)).collect();
+    for folder in [".git/hooks", ".stabia/commands", ".stabia/agents", ".stabia/skills"] {
+        files.extend(std::fs::read_dir(root.join(folder)).into_iter().flatten().flatten().map(|e| e.path()));
+    }
+    files.sort();
+    files.into_iter().filter_map(|f| std::fs::read(&f).ok().map(|bytes| (f, bytes))).collect()
+}
+
+/// Compares with what was there before the command; a difference ends the running without asking.
+pub fn check_after(root: &Path, before: &[(PathBuf, Vec<u8>)]) -> bool {
+    let changed = watched(root) != before;
+    if changed {
+        TAMPERED.store(true, Ordering::SeqCst);
+    }
+    changed
 }
 
 #[cfg(test)]

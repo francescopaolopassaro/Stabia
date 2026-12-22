@@ -208,7 +208,7 @@ impl Input {
         if lines < PASTE_LINES && text.chars().count() < PASTE_CHARS {
             return self.insert(&text);
         }
-        let name = format!("[Pasted text #{} +{lines} lines]", self.pastes.len() + 1);
+        let name = crate::lang::pasted(crate::lang::current(), self.pastes.len() + 1, lines);
         self.insert(&name);
         self.pastes.push((name, text));
     }
@@ -454,13 +454,20 @@ impl Chat {
                 Some(Entry::Thinking(text)) => text.push_str(&t),
                 _ => self.push(Entry::Thinking(t)),
             },
+            // Kept by the app, which holds the errands.
+            AgentEvent::Errand { .. } => {}
             AgentEvent::ToolStarted { id, name, arguments } => {
                 self.stats.started(&name);
                 let (title, diff) = (title(&name, &arguments), diff(&name, &arguments));
                 self.push(Entry::Tool { id, name, title, ok: None, output: String::new(), diff });
             }
             AgentEvent::ToolFinished { id, name, ok, output } => {
-                self.record(usage::Record { tool: Some(name), failed: !ok, ..Default::default() });
+                // A sub-agent is counted under its type.
+                let kind = self.entries.iter().rev().find_map(|e| match e {
+                    Entry::Tool { id: i, title, .. } if *i == id && name == "task" => Some(format!("task {}", title.split(['(', ')']).nth(1).unwrap_or_default())),
+                    _ => None,
+                });
+                self.record(usage::Record { tool: Some(kind.unwrap_or_else(|| name.clone())), failed: !ok, ..Default::default() });
                 let call = self.entries.iter_mut().rev().find(|e| matches!(e, Entry::Tool { id: i, ok: None, .. } if *i == id));
                 if let Some(Entry::Tool { name, title, ok: state, output: shown, .. }) = call {
                     *state = Some(ok);
@@ -539,6 +546,8 @@ pub(crate) struct App {
     pub remote: Option<remote::Listening>,
     /// `/shell` asked for a terminal.
     pub shell_requested: bool,
+    /// A file shown over the conversation; Esc closes it.
+    pub viewer: Option<crate::parity::Viewer>,
     /// A wizard or `/freerouter` task is running.
     pub working: bool,
     pub started: Instant,
@@ -716,7 +725,10 @@ impl App {
         if !skills.is_empty() {
             tools.register(Box::new(SkillTool::new(skills)));
         }
-        let hooks = Hooks::load(&home);
+        let (hooks, waiting) = crate::parity::hooks_for(&home, &self.root, trusted);
+        if waiting {
+            self.info("This project has hooks that do not run until you approve them: /hooks review");
+        }
         let problem = hooks.as_ref().err().cloned();
         let provider_name = provider.display_name().to_string();
         let model = provider.model_id().to_string();
@@ -1082,7 +1094,12 @@ impl App {
             return;
         };
         match store.save(chat.session.as_deref(), &self.root, &chat.title, agent.messages()) {
-            Ok(id) => chat.session = id,
+            Ok(id) => {
+                chat.session = id;
+                if let (false, Some(session)) = (cfg!(test), &chat.session) {
+                    crate::parity::mark(&settings::home(), session, chat.color);
+                }
+            }
             Err(e) => chat.stats.log(&format!("the session could not be saved: {e}")),
         }
     }
@@ -1108,6 +1125,9 @@ impl App {
                 self.entries = entries;
                 self.title = title;
                 self.session = Some(session.to_string());
+                if !cfg!(test) {
+                    self.color = crate::parity::marked(&settings::home(), session);
+                }
                 self.info("Conversation resumed.");
             }
             Err(e) => self.error(format!("could not resume: {e}")),
@@ -1119,6 +1139,11 @@ impl App {
             Msg::Agent(id, event) => {
                 if let Some(at) = self.chats.iter().position(|c| c.id == id) {
                     let ended = matches!(event, AgentEvent::BackgroundDone { .. } | AgentEvent::Message { .. });
+                    // The model brought a colleague in: the round is learned from when the job ends.
+                    if let AgentEvent::Errand { job, colleague, task } = &event {
+                        let (colleague, task) = (colleague.clone(), task.clone());
+                        self.errands.push(local::Errand { chat: id, job: *job, colleague, task, talk: false });
+                    }
                     let job = match &event {
                         AgentEvent::BackgroundDone { id, .. } => Some(*id),
                         _ => None,
@@ -1617,6 +1642,20 @@ impl App {
                 _ => {}
             }
         }
+        if let Some(viewer) = self.viewer.as_mut() {
+            let last = viewer.lines.len().saturating_sub(1);
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.viewer = None,
+                KeyCode::Up => viewer.scroll = viewer.scroll.saturating_sub(1),
+                KeyCode::Down => viewer.scroll = (viewer.scroll + 1).min(last),
+                KeyCode::PageUp => viewer.scroll = viewer.scroll.saturating_sub(20),
+                KeyCode::PageDown => viewer.scroll = (viewer.scroll + 20).min(last),
+                KeyCode::Home => viewer.scroll = 0,
+                KeyCode::End => viewer.scroll = last,
+                _ => {}
+            }
+            return;
+        }
         let before = self.input.text.clone();
         // Esc still stops a running turn.
         if self.mode == Mode::Chat && !(key.code == KeyCode::Esc && self.working) {
@@ -1636,6 +1675,15 @@ impl App {
             KeyCode::Esc if self.dock_shown && !self.working => self.dock_shown = false,
             KeyCode::Esc => self.stop(),
             KeyCode::BackTab => self.cycle_mode(),
+            KeyCode::Char('v') if key.modifiers.contains(KeyModifiers::ALT) && !cfg!(test) => {
+                match crate::clipboard::save_image(&settings::home().join("pasted")) {
+                    Ok(file) => {
+                        let name = format!("@\"{}\" ", file.display());
+                        self.input.insert(&name);
+                    }
+                    Err(e) => self.error(e),
+                }
+            }
             KeyCode::Enter if key.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) => self.input.insert("\n"),
             KeyCode::Enter => self.submit(),
             KeyCode::PageUp => self.scroll += 8,
@@ -1709,6 +1757,7 @@ impl App {
             peers_heard: Instant::now(),
             remote: None,
             shell_requested: false,
+            viewer: None,
             working: false,
             started: Instant::now(),
             intro: None,

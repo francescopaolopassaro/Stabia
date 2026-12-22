@@ -170,7 +170,7 @@ Keys
   Shift+Tab next mode · Esc stop the turn · Ctrl+C twice to quit
   F1 help · F2 next dock (Shift+F2 back) · F3 agent · F4 permissions · F5 hide the panel
   F6 next tab · F7 tasks · F8 models · F9 new tab · F10 mode · F12 export
-  Shift+F8 PrivacyGuard · Shift+F9 compression · Alt+1..9 go to a tab
+  Shift+F8 PrivacyGuard · Shift+F9 compression · Alt+1..9 go to a tab · Alt+V paste an image · @file.png attaches one
   Everything in the panel and the bars can be clicked; Shift+drag selects text";
 
 pub fn mode_name(mode: EditMode) -> &'static str {

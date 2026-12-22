@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Images: name one with `@shot.png`, or `Alt+V` to paste it from the clipboard.
+- Tools: `build`, `test`, `git`, `revert`, `colleague`, `sandbox` (project copies, `/sandbox list|open|diff|apply|close`),
+  `tool_search` on small context windows, MCP resources.
+- MCP sign-in with OAuth (`/mcp login`), `/mcp NAME` to inspect, reload in place.
+- Firefox, through WebDriver BiDi.
+- `-p --input-format stream-json` to drive Stabia from another program; `-p` reads stdin; `--max-budget-usd`.
+- The process, network and certificate operations of the ops catalogue, run by Stabia itself.
+- Hooks: `/hooks add|remove`, and a project's hooks once approved (`/hooks review`).
+- `/open` shows a file, `/sessions open|export N`, `/agents new|ask`, `/sandbox auto|review`, a fuller `/doctor`.
+- The pasted-text label follows the language (English, Italian, Chinese).
+- `install.sh` and `install.ps1`, which check the SHA-256.
 - New layout: the wasp top left, a two-line header, the panels as a menu under it, each opening full screen;
   no side column. A welcome screen, and STABIA in white.
 - Teams and background workers also work with `-p` and `serve`.

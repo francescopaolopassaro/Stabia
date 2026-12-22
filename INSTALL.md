@@ -1,5 +1,11 @@
 # Installing
 
+## Ready-made builds
+
+Once a release is published: `sh install.sh` (Linux x86_64, macOS arm64) or
+`powershell -ExecutionPolicy Bypass -File install.ps1` (Windows x64). Both check the SHA-256. After that,
+`stabia update` keeps it current.
+
 ## Build
 
 ```sh

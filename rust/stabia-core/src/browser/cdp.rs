@@ -526,3 +526,74 @@ impl Browser {
         }
     }
 }
+
+/// Whichever browser is driven: the DevTools ones, or Firefox.
+pub enum Driver {
+    Chrome(Browser),
+    Firefox(super::bidi::Firefox),
+}
+
+macro_rules! either {
+    ($driver:expr, $browser:ident => $call:expr) => {
+        match $driver {
+            Driver::Chrome($browser) => $call,
+            Driver::Firefox($browser) => $call,
+        }
+    };
+}
+
+impl Driver {
+    pub async fn eval(&mut self, script: &str) -> Result<String, String> {
+        either!(self, b => b.eval(script).await)
+    }
+    pub async fn navigate(&mut self, url: &str) -> Result<String, String> {
+        either!(self, b => b.navigate(url).await)
+    }
+    pub fn console(&self, clear: bool) -> String {
+        either!(self, b => b.console(clear))
+    }
+    pub fn network(&self, failed_only: bool) -> String {
+        either!(self, b => b.network(failed_only))
+    }
+    pub async fn screenshot(&mut self, folder: &Path, full: bool) -> Result<PathBuf, String> {
+        either!(self, b => b.screenshot(folder, full).await)
+    }
+    pub async fn mouse(&mut self, x: i64, y: i64, button: &str, clicks: u32, move_only: bool) -> Result<(), String> {
+        either!(self, b => b.mouse(x, y, button, clicks, move_only).await)
+    }
+    pub async fn press(&mut self, key: &str) -> Result<(), String> {
+        either!(self, b => b.press(key).await)
+    }
+    pub async fn set_files(&mut self, expression: &str, paths: &[String]) -> Result<bool, String> {
+        either!(self, b => b.set_files(expression, paths).await)
+    }
+    pub async fn tabs(&mut self) -> Result<Vec<(String, String, String, bool)>, String> {
+        either!(self, b => b.tabs().await)
+    }
+    pub async fn switch(&mut self, id: &str) -> Result<(), String> {
+        either!(self, b => b.switch(id).await)
+    }
+    pub async fn new_tab(&mut self, url: &str) -> Result<(), String> {
+        either!(self, b => b.new_tab(url).await)
+    }
+    pub async fn close_tab(&mut self, id: &str) -> Result<(), String> {
+        either!(self, b => b.close_tab(id).await)
+    }
+    pub async fn close(self) {
+        either!(self, b => b.close().await)
+    }
+
+    /// `None` puts the window back.
+    pub async fn resize(&mut self, size: Option<(u32, u32)>) -> Result<(), String> {
+        match self {
+            Driver::Firefox(b) => b.resize(size).await,
+            Driver::Chrome(b) => match size {
+                None => b.send("Emulation.clearDeviceMetricsOverride", json!({})).await.map(drop),
+                Some((width, height)) => {
+                    let metrics = json!({"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false});
+                    b.send("Emulation.setDeviceMetricsOverride", metrics).await.map(drop)
+                }
+            },
+        }
+    }
+}

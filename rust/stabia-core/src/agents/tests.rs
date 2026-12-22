@@ -364,6 +364,16 @@ async fn a_deleted_file_comes_back_too() {
 #[tokio::test]
 #[ignore = "starts a real browser"]
 async fn a_browser_reads_and_drives_a_page() {
+    drive_a_page("chrome").await;
+}
+
+#[tokio::test]
+#[ignore = "starts a real Firefox"]
+async fn a_firefox_reads_and_drives_a_page() {
+    drive_a_page("firefox").await;
+}
+
+async fn drive_a_page(which: &str) {
     use crate::browser::{BrowserTool, Guardrail};
     struct Yes;
     #[async_trait::async_trait]
@@ -376,12 +386,16 @@ async fn a_browser_reads_and_drives_a_page() {
         }
     }
     let browser = BrowserTool::default();
-    let work = std::env::temp_dir().join(format!("stabia-browser-test-{}", std::process::id()));
+    let work = std::env::temp_dir().join(format!("stabia-browser-test-{which}-{}", std::process::id()));
     std::fs::create_dir_all(&work).unwrap();
     let page = "data:text/html,<title>T</title><input placeholder=Name><button onclick=\"console.log('hi '+document.querySelector('input').value)\">Go</button>";
     let call = |action: &str, args: &str| serde_json::json!({"action": action, "args": args});
     let mut said = Vec::new();
-    for (action, args) in [("open", page), ("read", ""), ("fill", "ref_1 Ada"), ("click", "ref_2"), ("console", ""), ("screenshot", "")] {
+    assert!(browser.call(&call(which, ""), &work, &work, &Yes).await.0);
+    for (action, args) in [
+        ("open", page), ("read", ""), ("fill", "ref_1 Ada"), ("click", "ref_2"), ("console", ""), ("screenshot", ""),
+        ("press", "Tab"), ("resize", "400 500"), ("eval", "innerWidth"), ("tabs", ""),
+    ] {
         let (ok, text) = browser.call(&call(action, args), &work, &work, &Yes).await;
         assert!(ok, "{action}: {text}");
         said.push(text);
@@ -390,6 +404,8 @@ async fn a_browser_reads_and_drives_a_page() {
     assert!(said[0].contains("title: T"), "{}", said[0]);
     assert!(said[1].contains("ref_1 textbox") && said[1].contains("ref_2 button"), "{}", said[1]);
     assert!(said[4].contains("hi Ada"), "{}", said[4]);
+    assert_eq!(said[8], "400", "{}", said[8]);
+    assert!(said[9].contains("1. T"), "{}", said[9]);
     let _ = std::fs::remove_dir_all(work);
 }
 
@@ -487,4 +503,35 @@ async fn a_large_system_prompt_does_not_compact_at_every_step() {
     run.agent.swap_provider(provider.clone());
     assert_eq!(send(&mut run).await.text, "finished");
     assert_eq!(provider.calls().len(), 4, "one summary only");
+}
+
+#[tokio::test]
+async fn the_agent_takes_back_its_own_changes_with_revert() {
+    let mut run = run(
+        PermissionChoice::Once,
+        vec![
+            calls(&[("file_write", json!({"file": "a.txt", "content": "changed"}))]),
+            calls(&[("revert", json!({"action": "restore", "index": 1}))]),
+            says("done"),
+        ],
+    );
+    let before = std::fs::read_to_string(run.work.join("a.txt")).unwrap();
+    run.agent = run.agent.with_checkpoints(crate::agents::checkpoints::Checkpoints::default());
+    send(&mut run).await;
+    assert_eq!(std::fs::read_to_string(run.work.join("a.txt")).unwrap(), before, "{:?}", tool_results(&run));
+}
+
+#[tokio::test]
+async fn a_small_window_shows_less_used_tools_by_name_until_asked() {
+    let mut run = run(
+        PermissionChoice::Deny,
+        vec![calls(&[("tool_search", json!({"query": "select:sleep"}))]), says("done")],
+    );
+    run.agent = run.agent.with_context_window(20_000);
+    send(&mut run).await;
+    let offered = run.provider.calls();
+    let parameters = |call: usize, name: &str| offered[call].1.iter().find(|t| t.name == name).map(|t| t.parameters.to_string());
+    assert!(!parameters(0, "sleep").unwrap().contains("seconds"));
+    assert!(parameters(1, "sleep").unwrap().contains("seconds"), "{:?} {}", tool_results(&run), offered.len());
+    assert!(parameters(0, "file_read").unwrap().contains("file"));
 }

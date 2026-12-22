@@ -16,6 +16,11 @@ and credit if you want it.
   own; elsewhere with ChaCha20-Poly1305 under a key tied to the machine.
 - **PrivacyGuard** masks personal data before it is sent to a cloud model.
 
+A project's own hooks run only after `/hooks review approve`, and again after any change to the file.
+`/sandbox auto on` (Linux) lets contained commands run without asking: they can still read the project and, unless
+`/sandbox network off`, send it somewhere. After a command changes git's files or Stabia's, they ask until
+`/sandbox review`.
+
 ## What it does not protect against
 
 - A program built on purpose, running as your user, can repeat what Stabia does to open its files.

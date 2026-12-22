@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use serde_json::json;
 
-use stabia_core::agents::extensions::Hooks;
 use stabia_core::browser::BrowserTool;
 use stabia_core::agents::cognition::Cognition;
 use stabia_core::decision::Decisions;
@@ -43,9 +42,13 @@ pub struct Headless {
     pub json_schema: Option<String>,
     /// A saved conversation to go on with, by id.
     pub resume: Option<String>,
+    /// `text` or `stream-json`.
+    pub input_format: String,
+    /// US dollars after which the work stops.
+    pub max_budget: Option<f64>,
 }
 
-struct Printer(bool);
+pub(crate) struct Printer(pub(crate) bool);
 
 impl AgentSink for Printer {
     fn event(&self, event: AgentEvent) {
@@ -68,6 +71,16 @@ impl AgentSink for Printer {
     }
 }
 
+pub(crate) fn edit_mode(name: Option<&str>) -> Result<EditMode, String> {
+    Ok(match name {
+        None | Some("always-ask") => EditMode::AlwaysAsk,
+        Some("accept-edits") => EditMode::AcceptEdits,
+        Some("plan") => EditMode::Plan,
+        Some("auto") => EditMode::Auto,
+        Some(other) => return Err(format!("unknown permission mode '{other}'")),
+    })
+}
+
 /// The agent both `-p` and `serve` drive, with whoever approves for it.
 pub(crate) fn build(job: &Headless, gate: Arc<PermissionGate>, sink: Arc<dyn AgentSink>) -> Result<Agent, String> {
     let root = std::env::current_dir().map_err(|e| e.to_string())?;
@@ -79,13 +92,7 @@ pub(crate) fn build(job: &Headless, gate: Arc<PermissionGate>, sink: Arc<dyn Age
     // A model on this machine may be slow to start answering: it gets the longer watchdog.
     let local = model_config(&chosen, job.model.as_deref(), job.base_url.as_deref(), &saved)
         .is_ok_and(|c| matches!(c.kind, ProviderKind::Ollama | ProviderKind::Desireeia));
-    let edits = match job.mode.as_deref() {
-        None | Some("always-ask") => EditMode::AlwaysAsk,
-        Some("accept-edits") => EditMode::AcceptEdits,
-        Some("plan") => EditMode::Plan,
-        Some("auto") => EditMode::Auto,
-        Some(other) => return Err(format!("unknown permission mode '{other}'")),
-    };
+    let edits = edit_mode(job.mode.as_deref())?;
     let rules = Arc::new(PermissionRulesStore::open(home.join("permissions.json")));
     let (_, _, posix) = shell_program();
     let policy = Arc::new(
@@ -115,7 +122,7 @@ pub(crate) fn build(job: &Headless, gate: Arc<PermissionGate>, sink: Arc<dyn Age
     let mut agent = Agent::new(provider, tools, policy, gate, sink, overrides::prompt(system_prompt(&root, trusted)))
         .with_max_turns(job.max_turns)
         .with_context_window(window_for(&chosen, &router))
-        .with_hooks(Hooks::load(&home)?)
+        .with_hooks(crate::parity::hooks_for(&home, &root, trusted).0?)
         .with_memory(stabia_core::agents::memory::Memory::new(&home, &root))
         .with_browser(BrowserTool::default())
         .with_squeezer(Arc::new(Squeezer::open(&home)?))
@@ -123,6 +130,9 @@ pub(crate) fn build(job: &Headless, gate: Arc<PermissionGate>, sink: Arc<dyn Age
         .with_cognition(Arc::new(Cognition::for_project(&home, &root)))
         .with_decisions(Arc::new(Decisions::open(&home)));
     agent.set_roles(roles);
+    if let Some(dollars) = job.max_budget {
+        agent = agent.with_max_budget(dollars);
+    }
     // Background workers and teams work here too.
     let agent = agent.with_jobs(Jobs::default());
     Ok(overrides::apply(agent))
@@ -131,6 +141,12 @@ pub(crate) fn build(job: &Headless, gate: Arc<PermissionGate>, sink: Arc<dyn Age
 pub async fn run(job: Headless) -> Result<bool, String> {
     if !["text", "json", "stream-json"].contains(&job.format.as_str()) {
         return Err("--output-format is text, json or stream-json".into());
+    }
+    match job.input_format.as_str() {
+        "text" => {}
+        "stream-json" if job.format == "stream-json" => return crate::control::run(job).await,
+        "stream-json" => return Err("--input-format stream-json needs --output-format stream-json".into()),
+        _ => return Err("--input-format is text or stream-json".into()),
     }
     let printer = Arc::new(Printer(job.format == "stream-json"));
     let mut agent = build(&job, Arc::new(PermissionGate::new(DenyAll)), printer)?;
@@ -176,7 +192,8 @@ pub async fn run(job: Headless) -> Result<bool, String> {
             "{}",
             json!({"type": "result", "result": result.text, "completed": result.outcome == SendOutcome::Completed,
                    "structured_output": structured,
-                   "input_tokens": usage.prompt_tokens, "output_tokens": usage.completion_tokens})
+                   "input_tokens": usage.prompt_tokens, "output_tokens": usage.completion_tokens,
+                   "total_cost_usd": usage.cost})
         ),
     }
     Ok(result.outcome == SendOutcome::Completed)

@@ -131,6 +131,9 @@ pub struct UsageStats {
     pub prompt_tokens: u32,
     pub completion_tokens: u32,
     pub total_tokens: u32,
+    /// US dollars, as far as the provider reports them.
+    #[serde(default)]
+    pub cost: f64,
 }
 
 impl UsageStats {
@@ -141,5 +144,6 @@ impl UsageStats {
             .completion_tokens
             .saturating_add(clamp(usage.output_tokens));
         self.total_tokens = self.prompt_tokens.saturating_add(self.completion_tokens);
+        self.cost += usage.cost.unwrap_or(0.0);
     }
 }

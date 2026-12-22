@@ -1,5 +1,6 @@
 //! The `browser` tool: a real browser to test and debug web pages, after Kodinn CLI's.
 
+pub mod bidi;
 pub mod cdp;
 
 use std::path::{Path, PathBuf};
@@ -7,19 +8,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::Value;
 
-use cdp::Browser;
+use bidi::Firefox;
+use cdp::{Browser, Driver};
 
 /// The longest page text handed to the model.
 const PAGE_CHARS: usize = 40_000;
 
-pub const DESCRIPTION: &str = "A real browser (Chrome/Edge, headless) to test and debug a web site or app. actions: \
+pub const DESCRIPTION: &str = "A real browser (Chrome/Edge or Firefox, headless) to test and debug a web site or app. actions: \
 open URL (console and network are recorded from here) · read [all] (visible controls, numbered ref_1, ref_2…) · find TEXT · \
 click|dblclick|rightclick|hover ref_N (or X Y) · fill ref_N VALUE · type SELECTOR TEXT · press KEY · scroll up|down|top|bottom \
 [PAGES] (or ref_N) · upload ref_N PATH · resize W H|reset · wait SELECTOR|MS · text · html [SELECTOR] · eval JS · console \
 [clear] · network [failed] · screenshot [full] · url · tabs · tab N · newtab URL · closetab [N] · browsers · discover · \
-launch [NAME] (the user's browser, visible, its own lasting profile) · attach http://127.0.0.1:PORT · headed · close. \
+launch [NAME] (the user's browser, visible, its own lasting profile) · attach http://127.0.0.1:PORT or ws://127.0.0.1:PORT · firefox|chrome (which to drive) · headed · close. \
 Typical: open http://localhost:3000, read, fill ref_2 Ada, click ref_5, read.";
 
 /// What the tool may do only after asking.
@@ -32,7 +34,9 @@ pub trait Guardrail: Send + Sync {
 
 #[derive(Default)]
 struct State {
-    browser: Option<Browser>,
+    browser: Option<Driver>,
+    /// Drive Firefox rather than a Chrome-family browser.
+    firefox: bool,
     attach: Option<String>,
     headed: bool,
 }
@@ -100,6 +104,14 @@ fn address(text: &str) -> String {
     }
 }
 
+async fn start(firefox: bool, attach: Option<&str>, headed: bool) -> Result<Driver, String> {
+    Ok(if firefox {
+        Driver::Firefox(Firefox::open(attach, headed).await?)
+    } else {
+        Driver::Chrome(Browser::open(attach, headed).await?)
+    })
+}
+
 impl BrowserTool {
     pub async fn close(&self) {
         let mut state = self.0.lock().await;
@@ -128,6 +140,14 @@ impl BrowserTool {
                 self.close().await;
                 return Ok("Browser closed.".into());
             }
+            "firefox" | "chrome" => {
+                state.firefox = action == "firefox";
+                state.attach = None;
+                if let Some(browser) = state.browser.take() {
+                    browser.close().await;
+                }
+                return Ok(format!("The next open uses {action}."));
+            }
             "headed" => {
                 state.headed = true;
                 if let Some(browser) = state.browser.take() {
@@ -136,21 +156,24 @@ impl BrowserTool {
                 return Ok("The next open uses a visible window.".into());
             }
             "browsers" => {
-                let found: Vec<String> = cdp::installed().iter().map(|b| format!("{} ({})", b.0, b.1.display())).collect();
-                return Ok(if found.is_empty() { "No Chrome-family browser found.".into() } else { found.join("\n") });
+                let mut found: Vec<String> = cdp::installed().iter().map(|b| format!("{} ({})", b.0, b.1.display())).collect();
+                found.extend(bidi::firefox().map(|p| format!("firefox ({})", p.display())));
+                return Ok(if found.is_empty() { "No browser found.".into() } else { found.join("\n") });
             }
             "discover" => {
                 let live = cdp::discover().await;
                 return Ok(if live.is_empty() { "Nothing is listening for DevTools.".into() } else { live.join("\n") });
             }
             "attach" => {
-                if !rest.starts_with("http://") {
-                    return Err("usage: attach http://127.0.0.1:PORT".into());
+                let firefox = rest.starts_with("ws://");
+                if !firefox && !rest.starts_with("http://") {
+                    return Err("usage: attach http://127.0.0.1:PORT (Chrome, Edge) or ws://127.0.0.1:PORT (Firefox)".into());
                 }
                 if !guard.url(&rest).await {
                     return refused(&rest);
                 }
-                state.browser = Some(Browser::open(Some(&rest), false).await?);
+                state.browser = Some(start(firefox, Some(&rest), false).await?);
+                state.firefox = firefox;
                 state.attach = Some(rest.clone());
                 return Ok(format!("Attached to {rest}."));
             }
@@ -160,8 +183,11 @@ impl BrowserTool {
                 if !guard.act(&what).await {
                     return refused("starting the browser");
                 }
-                let endpoint = cdp::launch_real(name, &home.join("browser-profiles")).await?;
-                state.browser = Some(Browser::open(Some(&endpoint), false).await?);
+                let firefox = name.is_some_and(|n| n.eq_ignore_ascii_case("firefox"));
+                let profiles = home.join("browser-profiles");
+                let endpoint = if firefox { bidi::launch_real(&profiles).await? } else { cdp::launch_real(name, &profiles).await? };
+                state.browser = Some(start(firefox, Some(&endpoint), false).await?);
+                state.firefox = firefox;
                 state.attach = Some(endpoint.clone());
                 return Ok(format!("Browser started and attached at {endpoint}. A sign-in made in it stays in its profile."));
             }
@@ -179,7 +205,10 @@ impl BrowserTool {
             _ => {}
         }
         if state.browser.is_none() {
-            state.browser = Some(Browser::open(state.attach.as_deref(), state.headed).await?);
+            // With no Chrome-family browser here, Firefox is the one.
+            let chosen = std::env::var_os("STABIA_BROWSER").is_some() || !cdp::installed().is_empty();
+            let firefox = state.firefox || (state.attach.is_none() && !chosen && bidi::firefox().is_some());
+            state.browser = Some(start(firefox, state.attach.as_deref(), state.headed).await?);
         }
         let browser = state.browser.as_mut().ok_or("no browser")?;
         match action.as_str() {
@@ -258,7 +287,7 @@ impl BrowserTool {
 
 /// The actions on elements by number, after `CdpPageActions`.
 async fn page_action(
-    browser: &mut Browser,
+    browser: &mut Driver,
     action: &str,
     rest: &str,
     words: &[&str],
@@ -332,6 +361,8 @@ async fn page_action(
             let button = if action == "rightclick" { "right" } else { "left" };
             let clicks = if action == "dblclick" { 2 } else { 1 };
             browser.mouse(x, y, button, clicks, action == "hover").await?;
+            // What the page does with it (console, requests) is reported a moment later.
+            tokio::time::sleep(Duration::from_millis(200)).await;
             Ok(format!("{action} at {x},{y}"))
         }
         "fill" | "type" => {
@@ -406,7 +437,7 @@ async fn page_action(
         }
         "resize" => {
             if rest == "reset" {
-                browser.send("Emulation.clearDeviceMetricsOverride", json!({})).await?;
+                browser.resize(None).await?;
                 return Ok("window size restored".into());
             }
             let size: Vec<u32> = rest.split([' ', 'x', ',']).filter_map(|p| p.parse().ok()).collect();
@@ -416,8 +447,7 @@ async fn page_action(
             if !(200..=4000).contains(width) || !(200..=4000).contains(height) {
                 return Err("sizes go from 200 to 4000".into());
             }
-            let metrics = json!({"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false});
-            browser.send("Emulation.setDeviceMetricsOverride", metrics).await?;
+            browser.resize(Some((*width, *height))).await?;
             Ok(format!("viewport {width}x{height}"))
         }
         _ => Err(format!("unknown action '{action}'")),

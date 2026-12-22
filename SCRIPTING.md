@@ -21,6 +21,22 @@ stabia --worktree feature-x           # work in a new git worktree
 stabia --help                         # all of them
 ```
 
+## Driven by another program: `--input-format stream-json`
+
+`stabia -p --input-format stream-json --output-format stream-json` speaks the line protocol of Claude Code's SDK.
+One JSON object per line on stdin:
+
+- `{"type":"user","message":{"role":"user","content":"..."}}` starts a turn;
+- `{"type":"control_request","request_id":"1","request":{"subtype":"interrupt"}}` stops it
+  (also `set_permission_mode`);
+- `{"type":"control_response","response":{"request_id":"ask-1","response":{"behavior":"allow"}}}` answers a
+  `can_use_tool` or `ask_user` request.
+
+Each turn ends with a `result` line. The program ends when stdin closes. Slash commands are not read this way.
+
+`echo "task" | stabia -p` takes the task from stdin. `--max-budget-usd 0.50` stops the work once the replies cost
+that much; it counts only what the provider reports.
+
 ## A conversation: `serve`
 
 `stabia serve` reads and writes one JSON object a line on standard input and output. It is what an

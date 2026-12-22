@@ -73,9 +73,8 @@ pub(crate) fn run(app: &mut App, command: &str, rest: &[&str], argument: &str) -
                 app.start_background("general", argument);
             }
         }
-        "/heapdump" => app.info("Stabia is a native program: there is no managed heap to dump. /stats and /context show its use."),
-        "/vim" => app.info("Vim keys are not available in the input line yet."),
-        "/upgrade" => app.info("Stabia has no subscription: /update installs the latest version, /model changes who answers."),
+        "/heapdump" => app.info(crate::parity::process_figures()),
+        "/upgrade" => crate::commands::run(app, "/update"),
         "/workflows" => workflows(app),
         _ => return false,
     }
@@ -304,11 +303,17 @@ fn sessions(app: &mut App, rest: &[&str]) {
     match rest {
         [] => crate::commands::run(app, "/resume"),
         ["new"] => crate::commands::run(app, "/tab"),
+        ["new", folder] => change_folder(app, folder),
         ["resume", which] | [which] if which.parse::<usize>().is_ok() => crate::commands::run(app, &format!("/resume {which}")),
         ["all"] => match app.sessions.as_ref().map(|s| s.all()) {
             Some(Ok(all)) if !all.is_empty() => {
-                let lines: Vec<String> = all.iter().take(30).map(|(folder, s)| format!("  {}  {}  ({folder})", s.when, s.title)).collect();
-                app.info(lines.join("\n"));
+                let lines: Vec<String> = all
+                    .iter()
+                    .take(30)
+                    .enumerate()
+                    .map(|(i, (folder, s))| format!("  {:>2}. {}  {}  ({folder})", i + 1, s.when, s.title))
+                    .collect();
+                app.info(format!("{}\n/sessions open N · /sessions export N FILE", lines.join("\n")));
             }
             Some(Err(e)) => app.error(e),
             _ => app.info("No saved conversation."),
@@ -332,9 +337,55 @@ fn sessions(app: &mut App, rest: &[&str]) {
                 Err(e) => app.error(e),
             }
         }
+        // A number of `/sessions all`: taken up in its own folder, or written out from here.
+        ["open", which] => match nth_of_all(app, which) {
+            Ok((folder, id, _)) => {
+                change_folder(app, &folder);
+                if app.root == Path::new(&folder) {
+                    app.resume(&id);
+                }
+            }
+            Err(e) => app.error(e),
+        },
+        ["export", which, file] => match export_saved(app, which, file) {
+            Ok(path) => app.info(format!("Exported to {}", path.display())),
+            Err(e) => app.error(e),
+        },
         ["export"] | ["export", _] => crate::commands::run(app, &format!("/export {}", rest.get(1).unwrap_or(&""))),
-        _ => app.error("/sessions [new | resume N | all | delete N | export [FILE]]"),
+        _ => app.error("/sessions [new [FOLDER] | resume N | all | open N | delete N | export [N] [FILE]]"),
     }
+}
+
+/// The `which`th of `/sessions all`, as `(folder, id, title)`.
+fn nth_of_all(app: &App, which: &str) -> Result<(String, String, String), String> {
+    let store = app.sessions.as_ref().ok_or("Sessions are not available.")?;
+    let all = store.all()?;
+    let at = which.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+    let (folder, session) = at.and_then(|n| all.get(n)).ok_or("no such number: /sessions all lists them")?;
+    Ok((folder.clone(), session.id.clone(), session.title.clone()))
+}
+
+/// Writes a saved conversation as markdown, never over a file.
+fn export_saved(app: &App, which: &str, file: &str) -> Result<PathBuf, String> {
+    let (_, id, title) = nth_of_all(app, which)?;
+    let (_, messages) = app.sessions.as_ref().ok_or("Sessions are not available.")?.load(&id)?;
+    let mut text = format!("# {title}\n");
+    for entry in crate::app::entries_of(&messages) {
+        match entry {
+            Entry::User(t) => text.push_str(&format!("\n## You\n\n{t}\n")),
+            Entry::Assistant(t) => text.push_str(&format!("\n## Stabia\n\n{t}\n")),
+            Entry::Tool { title, output, .. } => text.push_str(&format!("\n**{title}**\n\n````\n{output}\n````\n")),
+            _ => {}
+        }
+    }
+    let path = app.root.join(file);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()))
+        .map_err(|e| format!("could not export to {}: {e}", path.display()))?;
+    Ok(path)
 }
 
 fn rewind(app: &mut App) {
@@ -376,7 +427,17 @@ fn next(app: &mut App) {
 
 /// Hands a path to the system to open. Programs are refused: opening one would run it.
 fn open(app: &mut App, argument: &str) {
-    let path = app.root.join(if argument.is_empty() { "." } else { argument });
+    if argument.is_empty() {
+        let names = crate::parity::listing(&app.root);
+        return app.info(format!("{}\n/open PATH shows a file here · /open . opens the folder", names.join("  ")));
+    }
+    let path = app.root.join(argument);
+    if path.is_file() {
+        if let Some(viewer) = crate::parity::view(&path) {
+            app.viewer = Some(viewer);
+            return;
+        }
+    }
     let runs = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
         ["exe", "bat", "cmd", "com", "ps1", "vbs", "js", "wsf", "msi", "scr", "lnk", "sh", "jar", "reg", "hta"]
             .contains(&e.to_lowercase().as_str())
@@ -387,11 +448,18 @@ fn open(app: &mut App, argument: &str) {
     if runs {
         return app.error("That would run a program: use /shell for it.");
     }
-    let opener = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    match Command::new(opener).arg(&path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-        Ok(_) => app.info(format!("Opened {}", path.display())),
-        Err(e) => app.error(format!("{opener}: {e}")),
+    match system_open(&path) {
+        true => app.info(format!("Opened {}", path.display())),
+        false => app.error("The system could not open it."),
     }
+}
+
+/// Hands a path or an address to the system.
+pub(crate) fn system_open(what: impl AsRef<std::ffi::OsStr>) -> bool {
+    let opener = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    // A test must never open windows.
+    cfg!(test)
+        || Command::new(opener).arg(what).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok()
 }
 
 /// The editors with a command line, as found on PATH.
@@ -441,10 +509,14 @@ fn ide(app: &mut App, rest: &[&str]) {
                 Err(e) => app.error(format!("{name}: {e}")),
             }
         }
-        _ if found.is_empty() => app.info("No editor with a command line was found on PATH."),
         _ => {
             let names: Vec<&str> = found.iter().map(|f| f.0).collect();
-            app.info(format!("Editors on PATH: {}. /ide open FILE[:LINE]", names.join(", ")));
+            let list = |all: &[&str]| if all.is_empty() { "none".to_string() } else { all.join(", ") };
+            app.info(format!(
+                "Running now: {}. On PATH: {}. /ide open FILE[:LINE]",
+                list(&crate::parity::running_editors()),
+                list(&names)
+            ));
         }
     }
 }
@@ -492,6 +564,21 @@ fn doctor(app: &mut App) {
         }
     }
     check(app.sessions.is_some(), "saved conversations", String::new());
+    let lock = app.root.join(".git").join("index.lock");
+    let stale = lock.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 600));
+    check(!stale, "git index", if stale { format!("{} is older than 10 minutes: delete it if no git is running", lock.display()) } else { String::new() });
+    check(app.root.is_dir(), "folder", app.root.display().to_string());
+    check(true, "model", format!("{} ({})", app.model, app.provider_name));
+    let models = std::fs::read_dir(settings::home().join("models"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "gguf"))
+        .count();
+    check(true, "local engine", format!("DesireeIA built in, {models} model(s) downloaded"));
+    let mut browsers: Vec<&str> = stabia_core::browser::cdp::installed().iter().map(|b| b.0).collect();
+    browsers.extend(stabia_core::browser::bidi::firefox().map(|_| "firefox"));
+    check(!browsers.is_empty(), "browser tool", if browsers.is_empty() { "none installed".into() } else { browsers.join(", ") });
     let routes = app.router.providers(None).len();
     check(routes > 0, "Free Router catalog", format!("{routes} providers"));
     check(app.shield.enabled(), "PrivacyGuard", if app.shield.enabled() { String::new() } else { "off".into() });
@@ -620,7 +707,45 @@ fn branch(app: &mut App) {
 fn sandbox(app: &mut App, rest: &[&str]) {
     use stabia_core::tools::sandbox;
     let mut settings = sandbox::load();
+    // The copies of the project the agents made.
+    let copies = stabia_core::agents::copies::Copies::new(&settings::home());
     match rest {
+        ["list"] => {
+            let lines: Vec<String> = copies.list().iter().map(|c| format!("  {} · {} · {}", c.name, c.purpose, c.work.display())).collect();
+            let list = if lines.is_empty() { "No sandbox copy.".to_string() } else { lines.join("\n") };
+            return app.info(format!("{list}\n/sandbox create NAME · open NAME · diff NAME · apply NAME [--removals] · close NAME"));
+        }
+        ["create", name] => {
+            return match copies.create(name, &app.root, "") {
+                Ok(c) => app.info(format!("Copied into {}. /sandbox open {}", c.work.display(), c.name)),
+                Err(e) => app.error(e),
+            }
+        }
+        ["open", name] => {
+            return match copies.get(name) {
+                Some(copy) => change_folder(app, &copy.work.display().to_string()),
+                None => app.error(format!("No sandbox '{name}'.")),
+            }
+        }
+        ["diff", name] => {
+            return match copies.diff(name) {
+                Ok(d) if d.is_empty() => app.info("No differences from the project."),
+                Ok(d) => app.info(d.iter().take(200).map(|(c, f)| format!("  {c:?} {}", f.display())).collect::<Vec<_>>().join("\n")),
+                Err(e) => app.error(e),
+            }
+        }
+        ["apply", name, rest @ ..] => {
+            return match copies.apply(name, &[], rest.contains(&"--removals")) {
+                Ok((copied, removed)) => app.info(format!("{copied} file(s) copied into the project, {removed} removed.")),
+                Err(e) => app.error(e),
+            }
+        }
+        ["close", name] => {
+            return match copies.close(name) {
+                Ok(()) => app.info(format!("Sandbox '{name}' deleted.")),
+                Err(e) => app.error(e),
+            }
+        }
         [] | ["edit"] => {
             let state = match (settings.enabled, sandbox::bubblewrap()) {
                 (true, Some(_)) => "on: the model's commands run contained",
@@ -629,7 +754,7 @@ fn sandbox(app: &mut App, rest: &[&str]) {
             };
             return app.info(format!(
                 "Sandbox {state}. Network {}.\nWritable: the project, /tmp, the package caches{}.\nHidden: the usual credential folders{}.\n\
-                 /sandbox on | off | network on | network off · more folders in ~/.stabia/sandbox.json. Linux only (bubblewrap).",
+                 /sandbox on | off | network on|off | auto on|off (no questions for contained commands) | review · more folders in ~/.stabia/sandbox.json. Linux only (bubblewrap).",
                 if settings.network { "open" } else { "closed" },
                 settings.writable.iter().map(|w| format!(", {w}")).collect::<String>(),
                 settings.hidden.iter().map(|h| format!(", {h}")).collect::<String>(),
@@ -639,7 +764,13 @@ fn sandbox(app: &mut App, rest: &[&str]) {
         ["off"] => settings.enabled = false,
         ["network", "on"] => settings.network = true,
         ["network", "off"] => settings.network = false,
-        _ => return app.error("/sandbox [on | off | network on|off]"),
+        ["auto", "on"] => settings.auto_allow = true,
+        ["auto", "off"] => settings.auto_allow = false,
+        ["review"] => {
+            sandbox::reviewed();
+            return app.info("Reviewed: contained commands may run without asking again (when /sandbox auto is on).");
+        }
+        _ => return app.error("/sandbox [on | off | network on|off | auto on|off | review | list | create | open | diff | apply | close]"),
     }
     match sandbox::save(&settings) {
         Ok(()) if settings.enabled && sandbox::bubblewrap().is_none() => {

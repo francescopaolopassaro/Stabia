@@ -16,7 +16,7 @@ struct Args {
     #[arg(long)]
     base_url: Option<String>,
     /// Do one task and print the answer, without the interface
-    #[arg(short, long)]
+    #[arg(short, long, num_args = 0..=1, default_missing_value = "")]
     prompt: Option<String>,
     /// With -p: text, json or stream-json
     #[arg(long, default_value = "text")]
@@ -27,6 +27,12 @@ struct Args {
     /// With -p: the most steps to take
     #[arg(long, default_value_t = 50)]
     max_turns: usize,
+    /// With -p: `stream-json` reads messages from stdin, one JSON object per line.
+    #[arg(long, default_value = "text")]
+    input_format: String,
+    /// With -p: stop once the replies cost this many US dollars (when the provider reports cost).
+    #[arg(long)]
+    max_budget_usd: Option<f64>,
     /// Take up the last conversation of this folder
     #[arg(short = 'c', long = "continue")]
     resume: bool,
@@ -266,12 +272,24 @@ async fn main() -> anyhow::Result<()> {
                 max_turns: args.max_turns,
                 json_schema: None,
                 resume: args.session,
+                input_format: "text".into(),
+                max_budget: args.max_budget_usd,
             };
             return stabia_ui::serve(job).await.map_err(anyhow::Error::msg);
         }
         None => {}
     }
-    if let Some(prompt) = args.prompt {
+    // `-p` alone takes the task from stdin; with stream-json the messages arrive there one by one.
+    let mut prompt = args.prompt.or_else(|| (args.input_format == "stream-json").then(String::new));
+    if args.input_format == "text" && prompt.as_deref() == Some("") && !std::io::stdin().is_terminal() {
+        let mut piped = String::new();
+        std::io::stdin().read_to_string(&mut piped)?;
+        prompt = Some(piped.trim().to_string());
+    }
+    if args.input_format == "text" && prompt.as_deref() == Some("") {
+        anyhow::bail!("-p needs a task, on the command line or on stdin");
+    }
+    if let Some(prompt) = prompt {
         let job = stabia_ui::Headless {
             prompt,
             provider: args.provider,
@@ -282,6 +300,8 @@ async fn main() -> anyhow::Result<()> {
             max_turns: args.max_turns,
             json_schema,
             resume: args.session,
+            input_format: args.input_format,
+            max_budget: args.max_budget_usd,
         };
         let completed = stabia_ui::run_headless(job).await.map_err(anyhow::Error::msg)?;
         std::process::exit(i32::from(!completed));

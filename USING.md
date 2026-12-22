@@ -72,6 +72,22 @@ not contain plugins, MCP servers, hooks or the file tools.
 
 `/theme light|mono`, `/vim`.
 
+## Images
+
+Write `@shot.png` (or `@"a folder/shot.png"`) in a prompt, or press `Alt+V` to paste the clipboard's image. PNG,
+JPEG, GIF and WebP up to 5 MB. A model that cannot see them is told so.
+
+## Sandbox copies
+
+`/sandbox create NAME` copies the project; agents there change nothing in the real one. `/sandbox open NAME` starts a
+tab in it, `/sandbox diff NAME` lists what changed, `/sandbox apply NAME [--removals]` brings it back,
+`/sandbox close NAME` deletes it.
+
+## Firefox
+
+Say `firefox` to the browser tool, or set `STABIA_FIREFOX` to its path. Without a Chrome-family browser, Firefox is
+used by itself.
+
 ## Keys
 
 The panels (tokens, tasks, swarm, privacy, models…) are the buttons under the header: click one to open it over

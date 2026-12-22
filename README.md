@@ -82,13 +82,13 @@ Every task that needed work becomes an episode. Lessons seen twice become facts;
 - `/bots` — ready-made workers. `/peers` — talk to your other open sessions.
 
 ### 🌐 A real browser
-Chrome or Edge over the DevTools protocol: open, read, click, fill forms, read console and network, take screenshots. Your app gets tested, not just written.
+Chrome or Edge over the DevTools protocol, Firefox over WebDriver BiDi: open, read, click, fill forms, read console and network, take screenshots. Your app gets tested, not just written.
 
 ### 🔌 Free, cloud or local
 Anthropic, OpenAI, OpenRouter, Gemini, DeepSeek, Groq, Mistral, any OpenAI-compatible server, Ollama, **GGUF in-process with DesireeIA** (CUDA or CPU), and Free Router. `/localmodels` searches Hugging Face and verifies every download against its SHA-256.
 
 ### 🛠 A full toolbox
-Files and shell · web search · GitHub (`gh`) · 190+ ready-made **ops** (git, Docker, Kubernetes, systemd, databases, deploys), locally or over SSH, never through a shell · notebook editing · desktop control · background jobs · MCP servers · skills and a skill market · hooks · your own commands and agent types.
+Files and shell · `build`, `test` and `git` · images (`@shot.png`, `Alt+V`) · project sandbox copies · web search · GitHub (`gh`) · 190+ ready-made **ops** (git, Docker, Kubernetes, systemd, databases, deploys), locally or over SSH, never through a shell · notebook editing · desktop control · background jobs · MCP servers (stdio, HTTP, OAuth) · skills and a skill market · hooks · your own commands and agent types.
 
 ### 🔒 Private and careful
 - European identifiers (IBAN, fiscal codes, cards, phones…) validated by check digit, masked before a cloud model sees them and restored in the answer.
@@ -101,7 +101,7 @@ Files and shell · web search · GitHub (`gh`) · 190+ ready-made **ops** (git, 
 Familiar layout, tabs, a menu of live panels that open full screen, mouse, three themes, vim keys, large pastes folded to one line, and a wasp that shows whether it is working or waiting for you.
 
 ### 🤖 Built to be driven
-`stabia -p` for scripts · `stabia serve` (JSON lines) for editors, bots and CI · `/remote` + `stabia send` for the open window.
+`stabia -p` for scripts · the Claude Code SDK line protocol (`--input-format stream-json`) · `stabia serve` (JSON lines) for editors, bots and CI · `/remote` + `stabia send` for the open window.
 
 ## ⚡ Performance
 
@@ -139,7 +139,7 @@ Type `/` inside Stabia for the whole list, or read [USING.md](USING.md) and [EXT
 
 ## 🧭 Where it stands
 
-Stabia is the Rust rewrite of Kodinn CLI. It is young: Windows is where it is used and tested; Linux and macOS are not yet verified. What is ported and what is missing is written down in [MIGRATION.md](MIGRATION.md).
+Stabia is the Rust rewrite of Kodinn CLI. It is young: Windows is where it is used and tested; Linux passes the tests in a container and has had little hand use; macOS has never been built. What is ported and what is missing is written down in [MIGRATION.md](MIGRATION.md).
 
 ## 🤝 Contributing
 

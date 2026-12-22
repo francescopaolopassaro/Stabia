@@ -3,6 +3,7 @@
 
 pub mod catalog;
 pub mod context_window;
+pub mod images;
 pub mod failover;
 pub(crate) mod http;
 pub mod models;

@@ -269,6 +269,7 @@ impl SessionManager {
                 prompt_tokens,
                 completion_tokens,
                 total_tokens,
+                cost: 0.0,
             },
             state,
         })

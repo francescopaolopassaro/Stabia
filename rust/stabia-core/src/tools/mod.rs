@@ -2,7 +2,9 @@
 //! notebook_edit, github, ops and computer.
 
 pub mod computer;
+pub mod dev;
 pub mod lsp;
+pub mod native;
 pub mod ops;
 pub mod sandbox;
 pub mod schema;
@@ -24,6 +26,9 @@ pub const NOTEBOOK: &str = "notebook_edit";
 pub const GITHUB: &str = "github";
 pub const OPS: &str = "ops";
 pub const COMPUTER: &str = "computer";
+pub const BUILD: &str = "build";
+pub const TEST: &str = "test";
+pub const GIT: &str = "git";
 /// The longest one sleep.
 const MOST_SECONDS: u64 = 600;
 
@@ -36,7 +41,7 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
 }
 
 pub fn is_extra(name: &str) -> bool {
-    [SLEEP, WEB_SEARCH, NOTIFY, SEND_FILE, NOTEBOOK, GITHUB, OPS, COMPUTER].contains(&name)
+    [SLEEP, WEB_SEARCH, NOTIFY, SEND_FILE, NOTEBOOK, GITHUB, OPS, COMPUTER, BUILD, TEST, GIT].contains(&name)
 }
 
 pub fn definitions() -> Vec<ToolDefinition> {
@@ -64,6 +69,21 @@ pub fn definitions() -> Vec<ToolDefinition> {
              json!({"action": {"type": "string", "enum": ["list", "run"]}, "category": text, "query": text,
                     "operation": text, "params": {"type": "object"}}), &["action"]),
     ];
+    all.push(tool(BUILD, "Build the project (detects .NET, Rust, Python, Maven, Gradle, Go, npm, bun, CMake, Make). Returns \
+         the exit code, the error lines and the last lines. Use it after changing code.",
+         json!({"path": text, "command": text}), &[]));
+    all.push(tool(TEST, "Run the project's tests. Returns the exit code, the failing lines and the last lines. filter narrows \
+         to some tests.",
+         json!({"path": text, "filter": text, "command": text}), &[]));
+    all.push(tool(GIT, "Git on this repository; prefer it to the shell. action: status, diff [FILE], log [N], graph [N], \
+         show SHA [FILE], branches, search TEXT, add FILE|all, reset FILE, discard FILE, commit MESSAGE, amend [MESSAGE], undo, \
+         branch NAME, branch-at NAME SHA, checkout NAME, merge NAME, rebase NAME|continue|abort, delete-branch NAME, \
+         delete-remote-branch NAME, track REMOTE BRANCH, untrack, merged NAME, tag NAME [MESSAGE], tags, tag-at/tag-move NAME SHA, \
+         tag-delete/tag-push NAME, stash [MESSAGE], stashes, stash-files/stash-apply/pop/drop [N], fetch, pull, push [--force], \
+         remote [add NAME URL], cherry-pick SHA, cherry-pick-abort, reset-to SHA soft|mixed|hard, init, changes FILE, conflicts, \
+         resolve FILE ours|theirs, submodules, submodule add URL PATH|update, flow init|start KIND NAME|finish BRANCH. \
+         Put the rest in args.",
+         json!({"action": text, "args": text}), &["action"]));
     if computer::supported() {
         all.push(tool(COMPUTER, "Drive the desktop when the browser, shell and file tools cannot. action: screenshot, cursor, \
              move 'X Y', click ['X Y'] [left|right|middle], double 'X Y', type TEXT, key CHORD (enter, ctrl+c, alt+tab), \
@@ -163,6 +183,9 @@ pub async fn call(name: &str, args: &Value, root: &Path) -> Result<String, Strin
         NOTEBOOK => notebook(args, &root.join(str_of(args, "path"))),
         GITHUB => ops::run_program("gh", &github_arguments(args)?, root).await,
         OPS => ops::call(args, root).await,
+        BUILD => dev::build(args, root, false).await,
+        TEST => dev::build(args, root, true).await,
+        GIT => dev::git(args, root).await,
         COMPUTER => computer::call(str_of(args, "action"), str_of(args, "args"), root).await,
         _ => Err(format!("unknown tool: {name}")),
     }

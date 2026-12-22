@@ -8,6 +8,7 @@ pub mod bots;
 pub mod team;
 pub mod checkpoints;
 pub mod cognition;
+pub mod copies;
 pub mod colleagues;
 pub mod extensions;
 pub mod market;

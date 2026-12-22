@@ -58,6 +58,15 @@ const STRUCTURED: &str = "structured_output";
 const BACKGROUND: &str = "background";
 const WORKTREE: &str = "worktree";
 const LSP: &str = "lsp";
+const REVERT: &str = "revert";
+const COLLEAGUE: &str = "colleague";
+const SANDBOX: &str = "sandbox";
+const TOOL_SEARCH: &str = "tool_search";
+/// Below this window the less used tools are shown by name only, until asked for.
+const SMALL_WINDOW: u64 = 32_000;
+/// The tools whose parameters can wait.
+const DEFERRABLE: [&str; 18] = ["browser", "computer", "notebook_edit", "sleep", "cron_create", "cron_list", "cron_delete",
+    "worktree", "lsp", "github", "http_get", "http_post", "colleague", "sandbox", "ops", "send_file", "web_search", "revert"];
 const WORKERS: &str = "workers";
 const COGNITION: &str = "cognition";
 const MEMORY: &str = "memory";
@@ -87,6 +96,8 @@ pub enum AgentEvent {
     Compacted,
     /// A background sub-agent ended; its answer is in the inbox.
     BackgroundDone { id: usize, description: String },
+    /// The model brought a colleague in: its round is to be kept when the job ends.
+    Errand { job: usize, colleague: String, task: String },
     /// A worker wrote to the conversation; the message is in the inbox.
     Message { from: String },
 }
@@ -195,6 +206,10 @@ pub struct Agent {
     cognition: Option<Arc<Cognition>>,
     provider: Arc<dyn LlmProvider>,
     tools: ToolRegistry,
+    /// Deferred tools whose parameters have been asked for.
+    activated: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// US dollars after which the work stops.
+    budget: Option<f64>,
     policy: Arc<PermissionPolicy>,
     gate: Arc<PermissionGate>,
     sink: Arc<dyn AgentSink>,
@@ -292,6 +307,10 @@ fn boxed_send(
     Box::pin(agent.send(prompt, cancel))
 }
 
+fn deferrable(name: &str) -> bool {
+    DEFERRABLE.contains(&name) || name.starts_with("mcp__")
+}
+
 fn outcome(result: Result<String, String>) -> (bool, String) {
     match result {
         Ok(said) => (true, said),
@@ -357,6 +376,8 @@ impl Agent {
             sink,
             messages: vec![ChatMessage::system(system_prompt)],
             max_turns: 100,
+            budget: None,
+            activated: Default::default(),
             usage: UsageStats::default(),
             context_window: None,
             last_input: 0,
@@ -515,6 +536,23 @@ impl Agent {
     /// Lets the agent ask questions and present its plans.
     pub fn with_host(mut self, host: Arc<dyn Host>) -> Self {
         self.host = Some(host);
+        self
+    }
+
+    /// Replaces the hooks from the next call.
+    pub fn set_hooks(&mut self, hooks: Hooks) {
+        self.hooks = hooks;
+    }
+
+    /// Drops the tools of the MCP servers and reads these files again at the next message.
+    pub fn reload_mcp(&mut self, files: Vec<PathBuf>) {
+        self.tools.retain(|name| !name.starts_with("mcp__"));
+        self.mcp = files;
+    }
+
+    /// Stops the work once the replies cost this much. Only providers that report a cost count.
+    pub fn with_max_budget(mut self, dollars: f64) -> Self {
+        self.budget = Some(dollars);
         self
     }
 
@@ -838,6 +876,33 @@ impl Agent {
                 parameters: schema.clone(),
             });
         }
+        if self.all_tools && self.delegates {
+            definitions.push(own_definition(
+                REVERT,
+                "Undo your own file changes. Each turn that changed files is a checkpoint. list; restore index=N puts every \
+                 file back as before checkpoint N, undoing the later ones too.",
+                serde_json::json!({"action": {"type": "string", "enum": ["list", "restore"]}, "index": {"type": "integer"}}),
+                &["action"],
+            ));
+            definitions.push(own_definition(
+                COLLEAGUE,
+                "Workers kept across sessions with what they learned. list; bring name task (works in the background); keep \
+                 worker name (a finished worker becomes a colleague); release name.",
+                serde_json::json!({"action": {"type": "string", "enum": ["list", "bring", "keep", "release"]},
+                    "name": {"type": "string"}, "task": {"type": "string"}, "worker": {"type": "string"}}),
+                &["action"],
+            ));
+            definitions.push(own_definition(
+                SANDBOX,
+                "Copies of the project where agents work side by side without touching it, with a board to talk on. list; \
+                 create name purpose; diff name; apply name [paths=a;b] [removals=true] copies changes back; close name; \
+                 send to=NAME|all text; read [after=ID].",
+                serde_json::json!({"action": {"type": "string", "enum": ["list", "create", "diff", "apply", "close", "send", "read"]},
+                    "name": {"type": "string"}, "purpose": {"type": "string"}, "to": {"type": "string"}, "text": {"type": "string"},
+                    "after": {"type": "integer"}, "paths": {"type": "string"}, "removals": {"type": "boolean"}}),
+                &["action"],
+            ));
+        }
         if self.all_tools {
             definitions.push(own_definition(
                 BACKGROUND,
@@ -880,6 +945,26 @@ impl Agent {
         }
         definitions.retain(|d| self.may_use(&d.name));
         definitions.sort_by(|a, b| a.name.cmp(&b.name));
+        if self.defers_tools() {
+            let activated = self.activated.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let mut deferred = false;
+            for tool in &mut definitions {
+                if deferrable(&tool.name) && !activated.contains(&tool.name) {
+                    let first = tool.description.split(". ").next().unwrap_or_default();
+                    tool.description = format!("{first}. [deferred: tool_search query=select:{} for the parameters]", tool.name);
+                    tool.parameters = serde_json::json!({"type": "object"});
+                    deferred = true;
+                }
+            }
+            if deferred {
+                definitions.push(own_definition(
+                    TOOL_SEARCH,
+                    "Get the parameters of deferred tools before calling them: query=select:NAME,NAME or some words.",
+                    serde_json::json!({"query": {"type": "string"}}),
+                    &["query"],
+                ));
+            }
+        }
         definitions
     }
 
@@ -917,7 +1002,14 @@ impl Agent {
             }
             None => None,
         };
-        self.messages.push(ChatMessage::user(format!("{prompt}{recalled}{}", hint.unwrap_or_default())));
+        let mut message = ChatMessage::user(format!("{prompt}{recalled}{}", hint.unwrap_or_default()));
+        // What the user names with @ goes along as a picture.
+        if self.delegates {
+            let (images, problems) = crate::llm::images::named_in(&prompt, self.policy.root());
+            problems.into_iter().for_each(|p| self.sink.event(AgentEvent::Notice(p)));
+            message.images = images;
+        }
+        self.messages.push(message);
         let result = self.work(cancel).await;
         self.remember_episode(&prompt, started, &result);
         result
@@ -964,15 +1056,26 @@ impl Agent {
     }
 
     async fn work(&mut self, cancel: CancellationToken) -> Result<SendResult, ProviderError> {
-        let tools = self.tool_definitions();
+        let mut tools = self.tool_definitions();
+        let mut shown = self.activated.lock().map_or(0, |a| a.len());
         let mut seen: HashMap<String, u32> = HashMap::new();
         let (mut mismatches, mut continuations) = (0, 0);
         let mut retried = false;
         let mut captured = String::new();
 
         for turn in 0.. {
+            // Parameters asked for with tool_search are sent from the next step on.
+            let asked = self.activated.lock().map_or(0, |a| a.len());
+            if asked != shown {
+                tools = self.tool_definitions();
+                shown = asked;
+            }
             if cancel.is_cancelled() {
                 return Err(ProviderError::Cancelled);
+            }
+            if let Some(limit) = self.budget.filter(|limit| self.usage.cost >= *limit) {
+                self.sink.event(AgentEvent::Notice(format!("stopped: the budget of ${limit} is spent (${:.4})", self.usage.cost)));
+                return Ok(SendResult { text: String::new(), outcome: SendOutcome::Capped });
             }
             if turn >= self.max_turns {
                 let text = self.summarise_at_cap(&tools, &cancel).await;
@@ -988,6 +1091,15 @@ impl Agent {
                 self.compact_and_go_on(&cancel).await;
             }
             let response = match self.stream_turn(&self.messages, &tools, &cancel).await {
+                // A server that will not take pictures gets the words alone, said so.
+                Err(e) if self.messages.iter().any(|m| !m.images.is_empty()) && e.to_string().to_lowercase().contains("image") => {
+                    for message in self.messages.iter_mut().filter(|m| !m.images.is_empty()) {
+                        message.images.clear();
+                        message.content.push_str("\n[image not sent: the server refused it]");
+                    }
+                    self.sink.event(AgentEvent::Notice(format!("the images were refused, going on without them: {e}")));
+                    continue;
+                }
                 Err(ProviderError::ContextExceeded(why)) if !retried => {
                     retried = true;
                     if !self.compact_and_go_on(&cancel).await {
@@ -1248,6 +1360,28 @@ impl Agent {
         if call.name == TASK && self.delegates {
             return self.run_task(&call.arguments).await;
         }
+        if self.all_tools && call.name == TOOL_SEARCH {
+            return self.search_tools(&call.arguments);
+        }
+        if self.all_tools && self.delegates {
+            let home = dirs::home_dir().unwrap_or_default().join(".stabia");
+            match call.name.as_str() {
+                REVERT => return self.revert_tool(&call.arguments).await,
+                COLLEAGUE => return outcome(self.colleague_tool(&call.arguments)),
+                SANDBOX => {
+                    if matches!(call.arguments["action"].as_str(), Some("create" | "apply" | "close")) {
+                        let shown = format!("sandbox {} {}", call.arguments["action"].as_str().unwrap_or_default(), call.arguments["name"].as_str().unwrap_or_default());
+                        for request in self.policy.requests_for(&shown, &mut serde_json::json!({})) {
+                            if let PermissionOutcome::Denied(reason) = self.gate.check(&self.policy, &request).await {
+                                return (false, reason);
+                            }
+                        }
+                    }
+                    return outcome(super::copies::Copies::new(&home).tool(&call.arguments, self.policy.root()));
+                }
+                _ => {}
+            }
+        }
         let own = self.all_tools && matches!(call.name.as_str(), BACKGROUND | WORKTREE | LSP);
         let known = own || self.tools.get(&call.name).is_some() || (self.all_tools && crate::tools::is_extra(&call.name));
         if !known {
@@ -1273,6 +1407,13 @@ impl Agent {
             }
         }
         let mut approved = Vec::new();
+        // A command the sandbox holds runs without asking when the user set it so.
+        let is_command = call.name == "shell_execute" || (call.name == BACKGROUND && call.arguments["action"] == "start");
+        let contained = is_command && self.policy.edits() != EditMode::Plan && crate::tools::sandbox::allows();
+        if contained {
+            requests.retain(|r| r.kind != crate::permissions::PermissionKind::Shell);
+        }
+        let watched = contained.then(|| crate::tools::sandbox::watched(self.policy.root()));
         for request in &requests {
             if let PermissionOutcome::Denied(reason) = self.gate.check(&self.policy, request).await {
                 return (false, reason);
@@ -1310,6 +1451,9 @@ impl Agent {
             Ok(job) => {
                 let ok = job.status != ToolStatus::Failed;
                 let mut output = job.output.or(job.error).unwrap_or_default();
+                if watched.is_some_and(|before| crate::tools::sandbox::check_after(self.policy.root(), &before)) {
+                    output.push_str("\n[sandbox] this command changed what runs later (git's files or Stabia's): further commands ask until /sandbox review");
+                }
                 if let Some(said) = self.hooks.after(self.policy.root(), &call.name, ok, &output).await {
                     output.push_str(&format!("\n[hook] {said}"));
                 }
@@ -1348,6 +1492,102 @@ impl Agent {
         };
         self.policy.set_edits(mode);
         (true, "The plan is approved. Carry it out.".into())
+    }
+
+    fn defers_tools(&self) -> bool {
+        std::env::var_os("STABIA_TOOL_SEARCH").map_or(self.context_window.is_some_and(|w| w <= SMALL_WINDOW), |v| v != "0")
+    }
+
+    /// Shows the parameters of deferred tools; they stay shown from now on.
+    fn search_tools(&self, arguments: &Value) -> (bool, String) {
+        let query = arguments["query"].as_str().unwrap_or_default().to_lowercase();
+        let named: Vec<&str> = query.strip_prefix("select:").map(|n| n.split(',').map(|name| name.trim().trim_start_matches("select:")).collect()).unwrap_or_default();
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let all = self.tool_definitions();
+        // What is found by name or by words, among the deferred ones.
+        let wanted: Vec<String> = all
+            .iter()
+            .filter(|t| deferrable(&t.name))
+            .filter(|t| {
+                let haystack = format!("{} {}", t.name, t.description).to_lowercase();
+                match named.is_empty() {
+                    true => !words.is_empty() && words.iter().all(|w| haystack.contains(w)),
+                    false => named.contains(&t.name.as_str()),
+                }
+            })
+            .map(|t| t.name.clone())
+            .take(8)
+            .collect();
+        if wanted.is_empty() {
+            return (false, "no deferred tool matches".into());
+        }
+        self.activated.lock().unwrap_or_else(|e| e.into_inner()).extend(wanted.iter().cloned());
+        let found: Vec<String> = self
+            .tool_definitions()
+            .iter()
+            .filter(|t| wanted.contains(&t.name))
+            .map(|t| format!("{}: {}\n{}", t.name, t.description, t.parameters))
+            .collect();
+        (true, found.join("\n\n"))
+    }
+
+    /// `revert`: going back is a write to each file it touches.
+    async fn revert_tool(&self, arguments: &Value) -> (bool, String) {
+        if arguments["action"].as_str() != Some("restore") {
+            return (true, self.checkpoints.describe());
+        }
+        let index = usize::try_from(arguments["index"].as_u64().unwrap_or(0)).unwrap_or(0);
+        for file in self.checkpoints.files_from(index) {
+            let mut args = serde_json::json!({"file": file.display().to_string()});
+            for request in self.policy.requests_for("file_write", &mut args) {
+                if let PermissionOutcome::Denied(reason) = self.gate.check(&self.policy, &request).await {
+                    return (false, reason);
+                }
+            }
+        }
+        outcome(self.checkpoints.restore(index).map(|done| done.join("\n")))
+    }
+
+    fn colleague_tool(&self, arguments: &Value) -> Result<String, String> {
+        let home = dirs::home_dir().unwrap_or_default().join(".stabia");
+        let all = super::colleagues::Colleagues::new(&home);
+        let text = |key: &str| arguments[key].as_str().unwrap_or_default().to_string();
+        let jobs = self.jobs.as_ref();
+        match arguments["action"].as_str().unwrap_or("list") {
+            "list" => {
+                let lines: Vec<String> =
+                    all.list().iter().map(|c| format!("{} ({}) · {} rounds", c.name, c.kind, c.rounds)).collect();
+                Ok(if lines.is_empty() { "no colleagues yet".into() } else { lines.join("\n") })
+            }
+            "bring" => {
+                let colleague = all.find(&text("name"))?;
+                let task = if text("task").is_empty() { "Say you are ready, in one line.".into() } else { text("task") };
+                let prompt = format!("{}\n\n## Now\n{task}", all.briefing(&colleague.name)?);
+                let kind = self.types.iter().find(|t| t.name == colleague.kind).or_else(|| self.types.first()).ok_or("no agent type")?;
+                let jobs = jobs.cloned().ok_or("there are no background workers here")?;
+                let description: String = task.chars().take(40).collect();
+                let (id, name) = self.start_background(jobs, kind, &colleague.name, &description, prompt);
+                self.sink.event(AgentEvent::Errand { job: id, colleague: colleague.name.clone(), task });
+                Ok(format!("{name} is on it (#{id}): its answer will arrive as a message"))
+            }
+            "keep" => {
+                let worker = text("worker");
+                let job = jobs
+                    .map(|j| j.list())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|j| j.name.eq_ignore_ascii_case(&worker) || j.id.to_string() == worker)
+                    .ok_or("no such worker")?;
+                let name = if text("name").is_empty() { job.name.clone() } else { text("name") };
+                all.keep(&name, &job.kind).map(|c| format!("{} is now a colleague", c.name))
+            }
+            "release" => {
+                let name = text("name");
+                let stopped = jobs.is_some_and(|j| j.list().iter().any(|job| job.name.eq_ignore_ascii_case(&name) && j.stop(job.id)));
+                if stopped { Ok(format!("{name} was released")) } else { Err("that colleague is not working".into()) }
+            }
+            other => Err(format!("unknown action '{other}'")),
+        }
     }
 
     async fn run_task(&self, arguments: &Value) -> (bool, String) {

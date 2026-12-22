@@ -76,6 +76,13 @@ fn set_level(app: &mut App, level: Option<&str>, save: bool) {
 pub(crate) fn stats(app: &mut App, rest: &[&str]) {
     let file = settings::home().join("usage.jsonl");
     match rest {
+        [] => {
+            let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+            app.jobs.list().iter().for_each(|j| *kinds.entry(j.kind.clone()).or_default() += 1);
+            let mine: Vec<String> = kinds.iter().map(|(k, n)| format!("{k} ×{n}")).collect();
+            let agents = if mine.is_empty() { String::new() } else { format!("\nBackground agents in this tab: {}", mine.join(", ")) };
+            app.info(format!("{}{agents}", usage::report(&file, Some(7))));
+        }
         ["clear"] => app.info("This deletes all usage history: /stats clear yes"),
         ["clear", "yes"] => match std::fs::remove_file(&file) {
             Ok(()) => app.info("Usage history deleted."),
@@ -83,7 +90,6 @@ pub(crate) fn stats(app: &mut App, rest: &[&str]) {
             Err(e) => app.error(e.to_string()),
         },
         ["all"] => app.info(usage::report(&file, None)),
-        [] => app.info(usage::report(&file, Some(7))),
         [days] => match days.parse::<i64>() {
             Ok(days) => app.info(usage::report(&file, Some(days.clamp(1, 3650)))),
             Err(_) => app.error("/stats [DAYS | all | clear]"),
@@ -190,6 +196,37 @@ pub(crate) fn agents(app: &mut App, rest: &[&str], line: &str) {
     let folders = type_folders(&app.root, app.policy.trust() == TrustState::Trusted);
     let types = agent_types(&folders);
     match rest {
+        ["new", name, about @ ..] if !about.is_empty() => {
+            if !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) {
+                return app.error("A type's name takes letters, digits, - and _.");
+            }
+            let file = settings::home().join("agents").join(format!("{name}.md"));
+            let about = about.join(" ");
+            let text = format!("---\ndescription: {about}\n---\nYou are {name}: {about}.\n");
+            let written = std::fs::create_dir_all(settings::home().join("agents")).and_then(|()| {
+                std::fs::OpenOptions::new().write(true).create_new(true).open(&file).and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()))
+            });
+            match written {
+                Ok(()) => app.info(format!("Written {}: edit its briefing and its tools:, then open a new tab.", file.display())),
+                Err(e) => app.error(format!("{}: {e}", file.display())),
+            }
+        }
+        // Asks a finished one more, with what it was asked and what it answered.
+        ["ask", which, ..] => {
+            let wanted = which.trim_start_matches('#');
+            let Some(job) = app.jobs.list().into_iter().find(|j| j.id.to_string() == wanted || j.name == wanted) else {
+                return app.error(format!("No agent {which}: /tasks lists them."));
+            };
+            let JobState::Finished(answer) = &job.state else {
+                return app.error("It has not answered yet.");
+            };
+            let question = line.split_once(which).map_or("", |p| p.1).trim();
+            if question.is_empty() {
+                return app.error("/agents ask N QUESTION");
+            }
+            let prompt = format!("You were asked: {}\nYou answered:\n{answer}\n\nNow: {question}", job.description);
+            app.start_background(&job.kind, &prompt);
+        }
         ["edit"] => app.info(format!(
             "Add a type as {}/NAME.md:\n---\ndescription: when to use it\ntools: file_read, grep_search\n---\n\
              Its briefing. Then open a new tab.",
@@ -212,7 +249,7 @@ pub(crate) fn agents(app: &mut App, rest: &[&str], line: &str) {
         },
         _ => {
             let lines: Vec<String> = types.iter().map(|t| format!("  {} — {}", t.name, t.description)).collect();
-            app.info(format!("{}\n/agents NAME · /agents send NAME PROMPT · /agents edit", lines.join("\n")));
+            app.info(format!("{}\n/agents NAME · send NAME PROMPT · ask N QUESTION · new NAME WHEN-TO-USE · edit", lines.join("\n")));
         }
     }
 }

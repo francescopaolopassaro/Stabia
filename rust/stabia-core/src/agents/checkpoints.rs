@@ -57,6 +57,43 @@ impl Checkpoints {
         }
     }
 
+    /// The turns that changed files, oldest first, numbered from 1.
+    pub fn describe(&self) -> String {
+        let turns = self.lock();
+        let lines: Vec<String> = turns
+            .iter()
+            .filter(|t| !t.is_empty())
+            .enumerate()
+            .map(|(i, t)| {
+                let files: Vec<String> = t.iter().map(|(p, _)| p.display().to_string()).collect();
+                format!("{}: {}", i + 1, files.join(", "))
+            })
+            .collect();
+        if lines.is_empty() { "no checkpoint yet".into() } else { lines.join("\n") }
+    }
+
+    /// The files that going back to before checkpoint `index` would write.
+    pub(crate) fn files_from(&self, index: usize) -> Vec<PathBuf> {
+        let turns = self.lock();
+        let mut found: Vec<PathBuf> = turns.iter().filter(|t| !t.is_empty()).skip(index.saturating_sub(1)).flatten().map(|f| f.0.clone()).collect();
+        found.sort();
+        found.dedup();
+        found
+    }
+
+    /// Undoes checkpoint `index` and every later one.
+    pub fn restore(&self, index: usize) -> Result<Vec<String>, String> {
+        let count = self.lock().iter().filter(|t| !t.is_empty()).count();
+        if index == 0 || index > count {
+            return Err("no such checkpoint: action=list shows them".into());
+        }
+        let mut done = Vec::new();
+        for _ in index..=count {
+            done.extend(self.revert()?);
+        }
+        Ok(done)
+    }
+
     /// Puts back the files of the last turn that changed any. Returns what was done.
     pub fn revert(&self) -> Result<Vec<String>, String> {
         let turn = {

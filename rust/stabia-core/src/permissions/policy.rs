@@ -195,6 +195,27 @@ impl PermissionPolicy {
                 }
             }
             "background" | "worktree" => Vec::new(),
+            "build" | "test" => match crate::tools::dev::plan(args, &self.boundary, tool == "test") {
+                Ok((command, folder)) => self.requests_for(
+                    "shell_execute",
+                    &mut serde_json::json!({"command": command, "working_directory": folder.display().to_string()}),
+                ),
+                Err(_) => Vec::new(),
+            },
+            "git" => {
+                let action = args["action"].as_str().unwrap_or("status").trim().to_lowercase();
+                let rest = args["args"].as_str().unwrap_or_default();
+                match crate::tools::dev::git_plan(&action, rest) {
+                    Ok((runs, false)) => {
+                        let line = runs.iter().map(|r| format!("git {}", r.join(" "))).collect::<Vec<_>>().join(" && ");
+                        let mut request = PermissionRequest::new(Shell, line.clone(), None);
+                        request.subject = Some(line);
+                        request.run_folder = Some(self.boundary.clone());
+                        vec![request]
+                    }
+                    _ => Vec::new(),
+                }
+            }
             "lsp" => vec![self.file(FileRead, args, "path", None)],
             "shell_execute" => {
                 let mut request = self.shell(args);

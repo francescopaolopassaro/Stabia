@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
-use stabia_core::agents::extensions::{find_skills, Hooks};
+use stabia_core::agents::extensions::find_skills;
 use stabia_core::agents::market;
 
 use crate::app::{App, Msg};
@@ -13,7 +13,12 @@ pub(crate) fn run(app: &mut App, command: &str, rest: &[&str]) -> bool {
     match command {
         "/skills" => skills(app, rest),
         "/mcp" => mcp(app, rest),
-        "/hooks" => hooks(app, rest),
+        "/hooks" if rest.first() != Some(&"edit") => crate::parity::hooks(app, rest),
+        "/hooks" => app.info(format!(
+            "Edit {}:\n{{\"PreToolUse\": [{{\"matcher\": \"shell_execute\", \"command\": \"...\"}}], \"PostToolUse\": [], \"Stop\": []}}\n\
+             A hook reads the event as JSON; exit code 2 refuses the call. A project's .stabia/hooks.json runs once approved with /hooks review.",
+            settings::home().join("hooks.json").display()
+        )),
         "/plugins" => plugins(app, rest),
         "/reload-plugins" => {
             let (provider, model) = (app.provider_id.clone(), app.model.clone());
@@ -107,6 +112,9 @@ fn skills(app: &mut App, rest: &[&str]) {
 
 /// `mcp.json` as it is, so that what Stabia does not know about is kept.
 fn mcp(app: &mut App, rest: &[&str]) {
+    if crate::parity::mcp(app, rest) {
+        return;
+    }
     let file = settings::home().join("mcp.json");
     let mut config: Value = match std::fs::read_to_string(&file) {
         Ok(text) => match serde_json::from_str(&text) {
@@ -133,13 +141,17 @@ fn mcp(app: &mut App, rest: &[&str]) {
                 .into_iter()
                 .flatten()
                 .map(|(name, server)| {
+                    if let Some(url) = server["url"].as_str() {
+                        let signed = if stabia_core::mcp::oauth::signed_in(&settings::home(), name) { " · signed in" } else { "" };
+                        return format!("  {name}: {url}{signed}");
+                    }
                     let command: Vec<&str> = server["command"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
                     // Arguments can carry keys: only the program is shown.
                     format!("  {name}: {} ({} arguments)", command.first().copied().unwrap_or("?"), command.len().saturating_sub(1))
                 })
                 .collect();
             let list = if lines.is_empty() { "No MCP server.".to_string() } else { lines.join("\n") };
-            app.info(format!("{list}\n/mcp add NAME COMMAND [ARGS] · remove NAME · reload (in {})", file.display()));
+            app.info(format!("{list}\n/mcp NAME · add NAME COMMAND|URL · remove NAME · login NAME · reload (in {})", file.display()));
         }
         ["add", name, url] if url.starts_with("http://") || url.starts_with("https://") => {
             config["servers"][*name] = json!({"url": url});
@@ -155,15 +167,8 @@ fn mcp(app: &mut App, rest: &[&str]) {
             }
             save(app, &config, format!("MCP server '{name}' removed."));
         }
-        ["reload"] => {
-            let provider = app.provider_id.clone();
-            match app.new_tab(&provider, None) {
-                Ok(()) => app.info("A new tab: it starts the servers as mcp.json is now."),
-                Err(e) => app.error(e),
-            }
-        }
         ["edit"] => app.info(format!("Edit {}", file.display())),
-        _ => app.error("/mcp [add NAME COMMAND [ARGS] | remove NAME | reload | edit]"),
+        _ => app.error("/mcp [NAME | add NAME COMMAND [ARGS] | add NAME URL | remove NAME | login NAME | logout NAME | reload | edit]"),
     }
 }
 
@@ -198,33 +203,5 @@ fn plugins(app: &mut App, rest: &[&str]) {
             Err(e) => app.error(e),
         },
         _ => app.error("/plugins [list | install OWNER/REPO | remove NAME]"),
-    }
-}
-
-fn hooks(app: &mut App, rest: &[&str]) {
-    let home = settings::home();
-    let file = home.join("hooks.json");
-    if rest.first() == Some(&"edit") {
-        return app.info(format!(
-            "Edit {}:\n{{\"PreToolUse\": [{{\"matcher\": \"shell_execute\", \"command\": \"...\"}}], \"PostToolUse\": [], \"Stop\": []}}\n\
-             A hook reads the event as JSON; exit code 2 refuses the call. New tabs read the file.",
-            file.display()
-        ));
-    }
-    match Hooks::load(&home) {
-        Ok(hooks) => {
-            let mut text = String::new();
-            for (event, list) in [("PreToolUse", &hooks.before), ("PostToolUse", &hooks.after), ("Stop", &hooks.stop)] {
-                for hook in list {
-                    let matcher = if hook.matcher.is_empty() { "every tool" } else { &hook.matcher };
-                    text.push_str(&format!("  {event} · {matcher} · {}\n", hook.command));
-                }
-            }
-            if text.is_empty() {
-                text = "No hook.\n".into();
-            }
-            app.info(format!("{text}/hooks edit · only your own hooks run, never a project's"));
-        }
-        Err(e) => app.error(e),
     }
 }

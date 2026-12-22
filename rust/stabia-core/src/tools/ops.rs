@@ -55,8 +55,6 @@ pub fn all() -> Vec<Operation> {
             };
             Some(Operation { category, id, risk, summary, template, head, tail })
         })
-        // The ones Kodinn ran with its own code are not here.
-        .filter(|o| !o.template.starts_with("@native"))
         .collect()
 }
 
@@ -159,7 +157,8 @@ pub fn command(op: &Operation, values: &HashMap<String, String>) -> Result<(Stri
     let value = |key: &str| values.get(key).map(String::as_str).unwrap_or_default();
     let sudo = matches!(value("sudo"), "true" | "yes");
     let host = value("host");
-    if !host.is_empty() && op.id != "ssh.run" {
+    let native = words.first().is_some_and(|w| w == "@native");
+    if !host.is_empty() && op.id != "ssh.run" && !native {
         if host.starts_with('-') || !host.chars().all(|c| c.is_ascii_alphanumeric() || "._@-".contains(c)) {
             return Err("host must look like user@server".into());
         }
@@ -176,7 +175,7 @@ pub fn command(op: &Operation, values: &HashMap<String, String>) -> Result<(Stri
         args.push(remote);
         return Ok(("ssh".into(), args));
     }
-    if sudo {
+    if sudo && !native {
         words.splice(0..0, ["sudo".to_string(), "-n".to_string()]);
     }
     if words.is_empty() {
@@ -238,7 +237,12 @@ pub async fn call(args: &Value, root: &Path) -> Result<String, String> {
         return Ok(if found.is_empty() { "nothing matches".into() } else { found.join("\n") });
     }
     let op = find(text("operation")).ok_or("unknown operation: action=list shows the ids")?;
-    let (program, arguments) = command(&op, &values(args))?;
+    let values = values(args);
+    let (program, arguments) = command(&op, &values)?;
+    if program == "@native" {
+        super::native::local_only(&values)?;
+        return super::native::run(&arguments, root).await;
+    }
     let output = run_program(&program, &arguments, root).await?;
     let mut lines: Vec<&str> = output.lines().collect();
     if let Some(head) = op.head {
