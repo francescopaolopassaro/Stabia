@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11
 
 - Hooks: the events of a session, a prompt, a tool call, a permission, a sub-agent and a compaction; five kinds
   (command, http, prompt, agent, mcp_tool); they can refuse, rewrite a call, add context or send the agent back.
