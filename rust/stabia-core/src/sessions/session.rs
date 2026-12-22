@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::super::llm::{ChatMessage, UsageStats};
-use super::super::permissions::PermissionPolicy;
+use super::super::permissions::EditMode;
 
 /// State of a session lifecycle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Copy)]
@@ -35,7 +35,7 @@ pub struct Session {
     /// Messages exchanged in this session (truncated for memory efficiency).
     pub messages: Vec<ChatMessage>,
     /// Permission policy applied during this session.
-    pub permission_policy: PermissionPolicy,
+    pub permission_policy: EditMode,
     /// When the session was created.
     pub created_at: DateTime<Utc>,
     /// When the session was last active.
@@ -58,7 +58,7 @@ impl Session {
             current_provider_id: None,
             current_model_id: None,
             messages: Vec::new(),
-            permission_policy: PermissionPolicy::default(),
+            permission_policy: EditMode::default(),
             created_at: now,
             updated_at: now,
             is_persistent: false,

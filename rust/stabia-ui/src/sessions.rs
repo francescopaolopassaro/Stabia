@@ -1,0 +1,94 @@
+//! Saved conversations, encrypted, listed by the folder they were held in.
+
+use std::path::Path;
+
+use stabia_core::llm::{ChatMessage, ChatRole};
+use stabia_core::sessions::SessionManager;
+
+pub(crate) struct Saved {
+    pub id: String,
+    pub title: String,
+    pub when: String,
+}
+
+pub(crate) struct Store(SessionManager);
+
+/// The stored title carries the folder on its first line.
+fn folder_of(root: &Path) -> String {
+    root.display().to_string()
+}
+
+impl Store {
+    pub fn open(home: &Path) -> Result<Self, String> {
+        SessionManager::new(home).map(Self).map_err(|e| e.to_string())
+    }
+
+    /// Writes the whole conversation; returns its id, or `None` when there is nothing to keep.
+    pub fn save(&mut self, id: Option<&str>, root: &Path, title: &str, messages: &[ChatMessage]) -> Result<Option<String>, String> {
+        let spoken: Vec<&ChatMessage> = messages.iter().filter(|m| m.role != ChatRole::System).collect();
+        if spoken.is_empty() {
+            return Ok(id.map(str::to_string));
+        }
+        let text = |e: anyhow::Error| e.to_string();
+        let title = format!("{}\n{title}", folder_of(root));
+        let mut session = match id.and_then(|id| self.0.get_session(id).ok().flatten()) {
+            Some(session) => session,
+            None => self.0.create_session(title.clone()).map_err(text)?,
+        };
+        session.title = title;
+        session.updated_at = chrono::Utc::now();
+        self.0.save_session(&session).map_err(text)?;
+        self.0.clear_messages(&session.id).map_err(text)?;
+        for message in spoken {
+            self.0.add_message(&session.id, message).map_err(text)?;
+        }
+        Ok(Some(session.id))
+    }
+
+    /// This folder's conversations, the latest first.
+    pub fn list(&self, root: &Path) -> Result<Vec<Saved>, String> {
+        let folder = folder_of(root);
+        let sessions = self.0.list_sessions().map_err(|e| e.to_string())?;
+        Ok(sessions
+            .into_iter()
+            .filter_map(|s| {
+                let (where_, title) = s.title.split_once('\n')?;
+                (where_ == folder).then(|| Saved {
+                    title: title.to_string(),
+                    when: s.updated_at.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string(),
+                    id: s.id,
+                })
+            })
+            .collect())
+    }
+
+    pub fn load(&self, id: &str) -> Result<(String, Vec<ChatMessage>), String> {
+        let session = self.0.get_session(id).map_err(|e| e.to_string())?.ok_or("no such session")?;
+        let title = session.title.split_once('\n').map_or("", |t| t.1).to_string();
+        let messages = self.0.restore_messages(id).map_err(|e| e.to_string())?;
+        Ok((title, messages))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_conversation_is_saved_once_encrypted_and_found_in_its_folder() {
+        let home = std::env::temp_dir().join(format!("stabia-sessions-{}", std::process::id()));
+        let mut store = Store::open(&home).unwrap();
+        let root = Path::new("/project");
+        let mut messages = vec![ChatMessage::system("s"), ChatMessage::user("a very private question")];
+        let id = store.save(None, root, "private title", &messages).unwrap().unwrap();
+        messages.push(ChatMessage::assistant("an answer"));
+        assert_eq!(store.save(Some(&id), root, "private title", &messages).unwrap().unwrap(), id);
+        assert_eq!(store.list(root).unwrap().len(), 1);
+        assert!(store.list(Path::new("/other")).unwrap().is_empty());
+        assert_eq!(store.load(&id).unwrap().1.len(), 2);
+        let disk = std::fs::read(home.join("sessions.db")).unwrap();
+        assert!(!String::from_utf8_lossy(&disk).contains("private"));
+        drop(store);
+        let _ = std::fs::remove_dir_all(home);
+    }
+}

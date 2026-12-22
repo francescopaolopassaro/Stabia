@@ -95,9 +95,8 @@ pub struct ProviderConfig {
     pub max_tokens: Option<u32>,
     /// Where DesireeIA looks for GGUF files.
     pub models_dir: Option<PathBuf>,
-    #[serde(skip_serializing)]
-    pub free_router_keys: Vec<FreeRouterKey>,
-    pub route_strategy: RouteStrategy,
+    /// Where the Free Router keeps keys and quotas; `None` for the default folder.
+    pub free_router_dir: Option<std::path::PathBuf>,
 }
 
 impl ProviderConfig {
@@ -164,13 +163,16 @@ pub fn create_provider(config: ProviderConfig) -> Result<Box<dyn LlmProvider>, P
                 config.max_tokens.map(|m| m as usize),
             ))
         }
-        FreeRouter => Box::new(FreeRouterProvider::new(
-            config.id,
-            config.name,
-            config.model,
-            config.free_router_keys,
-            config.route_strategy,
-        )?),
+        FreeRouter => {
+            let dir = config.free_router_dir.unwrap_or_else(crate::free_router::FreeRouter::default_dir);
+            let router = crate::free_router::FreeRouter::open_or_recover(&dir).map_err(ProviderError::Other)?;
+            let router = std::sync::Arc::new(router);
+            // Ends by itself when the provider is dropped.
+            if tokio::runtime::Handle::try_current().is_ok() {
+                router.start_auto_update();
+            }
+            Box::new(FreeRouterProvider::new(config.id, config.name, config.model, router))
+        }
         ProviderKind::Mock => Box::new(MockProvider::default()),
     })
 }
@@ -186,6 +188,7 @@ mod tests {
             if config.base_url.is_empty() {
                 config.base_url = "http://localhost:1/v1".into();
             }
+            config.free_router_dir = Some(std::env::temp_dir().join(format!("stabia-preset-{}", uuid::Uuid::new_v4())));
             assert!(create_provider(config).is_ok(), "{}", p.id);
         }
     }

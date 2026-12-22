@@ -1,5 +1,4 @@
-# Stabia — UI crate (stub placeholder)
-# Temporary stub to unblock workspace builds until proper migration completes.
+# Stabia — terminal interface and the `stabia` executable.
 
 [package]
 name = "stabia-ui"
@@ -8,4 +7,26 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "stabia"
+path = "src/main.rs"
+
 [dependencies]
+stabia-core.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+futures.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+dirs.workspace = true
+unicode-width = "0.2"
+sysinfo.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+chrono.workspace = true
+tracing.workspace = true

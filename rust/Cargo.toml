@@ -6,6 +6,7 @@ resolver = "2"
 
 members = [
     "stabia-core",
+    "stabia-ui",
 ]
 
 [workspace.package]
@@ -22,6 +23,8 @@ tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
 tokio-util = "0.7"
 desireeia = "0.4.9"
+sha2 = "0.10"
+sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 futures = "0.3"
 async-trait = "0.1"
 
@@ -32,7 +35,7 @@ serde_yaml = "0.9"
 
 # --- Terminal UI (cross-platform) ---
 ratatui = "0.29"
-crossterm = "0.28"
+crossterm = { version = "0.28", features = ["event-stream"] }
 backtrace = "0.3"
 
 # --- Storage & Git (cross-platform) ---
@@ -94,3 +97,7 @@ codegen-units = 1
 
 [profile.dev]
 split-debuginfo = "unpacked"
+
+# The wasp is drawn pixel by pixel: unoptimised it stutters.
+[profile.dev.package.stabia-ui]
+opt-level = 3

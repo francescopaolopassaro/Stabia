@@ -1,8 +1,7 @@
-/// Agent engine — the core loop that coordinates LLM calls, tool execution, and turn management.
-/// Equivalent to the C# Agent / AgentHost classes from KodinnCli.Core.Agents.
+//! The agent engine.
 
 mod agent;
-mod agent_host;
+#[cfg(test)]
+mod tests;
 
-pub use agent::Agent;
-pub use agent_host::AgentHost;
+pub use agent::{Agent, AgentEvent, AgentSink, SendOutcome, SendResult, CUT_OFF_MARKER};

@@ -4,7 +4,7 @@
 pub mod catalog;
 pub mod context_window;
 pub mod failover;
-mod http;
+pub(crate) mod http;
 pub mod models;
 pub mod providers;
 pub mod traits;

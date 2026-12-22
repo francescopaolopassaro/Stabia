@@ -192,6 +192,7 @@ pub async fn execute_shell(
     let spawn_dir = spec.work_dir.as_ref().unwrap_or(&ctx.work_dir);
 
     let mut cmd = Command::new(program);
+    cmd.kill_on_drop(true);
     cmd.current_dir(spawn_dir);
     cmd.args(args);
     cmd.stdin(std::process::Stdio::null()); // Close stdin

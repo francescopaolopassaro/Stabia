@@ -2,7 +2,9 @@
 // permissions, config, storage, exports, compressor, privacy guard.
 // No UI dependencies — pure logic crate that works on Windows, Linux, macOS.
 
+pub mod free_router;
 pub mod pkl;
+pub mod secrets;
 pub mod agents;
 pub mod sessions;
 pub mod llm;
@@ -18,10 +20,10 @@ pub mod helpers;
 pub mod compressor;
 pub mod privacy_guard;
 
-pub use agents::AgentHost;
+pub use agents::Agent;
 pub use sessions::{Session, SessionManager};
 pub use llm::{LlmProvider, ChatMessage, ChatRole, ToolDefinition, LlmResponse, LlmStreamChunk, ContextWindow, FailoverRouter};
-pub use permissions::PermissionPolicy;
+pub use permissions::{PermissionGate, PermissionPolicy};
 pub use config::ConfigStore;
 pub use compressor::*;
 pub use privacy_guard::*;

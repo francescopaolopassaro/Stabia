@@ -1,0 +1,44 @@
+# Publishes the files that `stabia update` downloads. Run by pushing a tag such as v0.2.0,
+# after setting the same version in rust/Cargo.toml.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: windows-latest, asset: stabia-windows-x86_64.exe, bin: stabia.exe }
+          - { os: ubuntu-latest, asset: stabia-linux-x86_64, bin: stabia }
+          - { os: macos-latest, asset: stabia-macos-aarch64, bin: stabia }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked
+        working-directory: rust
+      - run: cargo build --release --locked -p stabia-ui
+        working-directory: rust
+      - run: cp rust/target/release/${{ matrix.bin }} ${{ matrix.asset }}
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: sha256sum stabia-* > SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" stabia-* SHA256SUMS --repo "$GITHUB_REPOSITORY" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -15,9 +15,10 @@
 /// - **DeleteFile** — deletes files or directories
 /// - **RenameFile** — renames or moves files and directories
 
+use crate::permissions::paths::real_path;
 use anyhow::anyhow;
 use std::collections::HashMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,7 +30,7 @@ use tokio::process::Command;
 use tokio::time::timeout;
 use walkdir::WalkDir;
 
-use super::exec_context::{AdmissionLevel, ExecContext, ProgressMessage};
+use super::exec_context::{ExecContext, ProgressMessage};
 use super::process_runner::{execute_shell, merge_env, MAX_CAPTURED_CHARS, ProcessResult, RunSpec};
 use super::tool_registry::RunResult;
 use crate::jobs::tool::ExecutedJob;
@@ -48,37 +49,14 @@ const GREP_MAX_LINES: usize = 200;
 
 // ─── Helpers ────────────────────────────────────────────────────────────────────────────────────
 
-/// The real location of a path, which may not exist yet: links are followed and `..` is applied
-/// after following them, as the filesystem does.
-fn real_path(path: &Path) -> PathBuf {
-    let mut resolved = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            other => {
-                resolved.push(other);
-                if let Component::Normal(_) = other {
-                    if let Ok(real) = resolved.canonicalize() {
-                        resolved = real;
-                    }
-                }
-            }
-        }
-    }
-    resolved
-}
-
 /// Check that a path lies inside the context's allowed directories. An empty list allows all.
 fn check_permission(ctx: &ExecContext, path: &Path) -> anyhow::Result<()> {
     let allowed_paths = ctx.get_allowed_paths();
-    let target = real_path(&ctx.working_directory.join(path));
+    let target = real_path(&ctx.working_directory, path);
     if !allowed_paths.is_empty()
         && !allowed_paths
             .iter()
-            .any(|allowed| target.starts_with(real_path(&ctx.working_directory.join(allowed))))
+            .any(|allowed| target.starts_with(real_path(&ctx.working_directory, allowed)))
     {
         return Err(anyhow!(
             "Permission denied: path '{}' is outside allowed directories",
@@ -127,7 +105,7 @@ fn limit_output(text: &str, limit: usize) -> String {
         text.to_string()
     } else {
         format!("[... truncated {} bytes, total {}] ... {}", 
-            text.len() - limit, text.len(), &text[text.len() - limit..])
+            text.len() - limit, text.len(), &text[text.ceil_char_boundary(text.len() - limit)..])
     }
 }
 
@@ -178,6 +156,23 @@ where
         .await
         .map_err(|_| anyhow!("Operation timed out after {:.0}s", dur.as_secs()))?
         .map_err(Into::into)
+}
+
+/// The shell commands run in: `sh`, or on Windows Git Bash, else PowerShell.
+/// The flag says whether it reads POSIX syntax, which the permission analysis assumes.
+pub fn shell_program() -> (PathBuf, &'static [&'static str], bool) {
+    if !cfg!(windows) {
+        return (PathBuf::from("/bin/sh"), &["-c"], true);
+    }
+    let bash = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+        .iter()
+        .filter_map(|v| std::env::var_os(v).map(PathBuf::from))
+        .flat_map(|d| [d.join("Git/bin/bash.exe"), d.join("Programs/Git/bin/bash.exe")])
+        .find(|p| p.is_file());
+    match bash {
+        Some(bash) => (bash, &["-c"], true),
+        None => ("powershell.exe".into(), &["-NoProfile", "-NonInteractive", "-Command"], false),
+    }
 }
 
 // ─── FileRead ───────────────────────────────────────────────────────────────────────────────────
@@ -542,11 +537,6 @@ impl Tool for ShellExecute {
                     "type": "string",
                     "description": "Full command string to execute (will be split into program and args)"
                 },
-                "args": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Arguments to pass to the command (alternative to splitting command)"
-                },
                 "working_directory": {
                     "type": "string",
                     "description": "Working directory for the command (defaults to context work dir)"
@@ -581,18 +571,11 @@ impl Tool for ShellExecute {
         let background = args.get("background").and_then(|v| v.as_bool()).unwrap_or(false);
         let timeout_secs = arg_usize(args, "timeout_seconds").unwrap_or(None).map(|secs| Duration::from_secs(secs as u64));
         
-        // Parse command: split into program and args
-        let (program, mut extra_args) = shell_split(command_str);
-
-        // Merge with explicit args parameter if provided
-        if let Some(args_arr) = args.get("args")
-            .and_then(|v| v.as_array()) {
-            for arg_val in args_arr {
-                if let Some(s) = arg_val.as_str() {
-                    extra_args.push(s.to_string());
-                }
-            }
-        }
+        // The whole line goes to the shell, exactly as it was approved.
+        let (shell, flags, _) = shell_program();
+        let program = shell.display().to_string();
+        let mut extra_args: Vec<String> = flags.iter().map(|f| f.to_string()).collect();
+        extra_args.push(command_str.to_string());
 
         // Resolve working directory
         let work_dir = arg_str(args, "working_directory")
@@ -694,66 +677,6 @@ where
     Ok(())
 }
 
-/// Split a command string into program and arguments.
-/// Mimics shell quoting rules approximately:
-///   `ls -la /tmp` → ("ls", ["-la", "/tmp"])
-///   `git commit -m "hello world"` → ("git commit", ["-m", "hello world"])
-fn shell_split(command: &str) -> (String, Vec<String>) {
-    // Try single-word executable first, then fall back to parsing with quotes
-    let trimmed = command.trim();
-    
-    // Simple heuristic: if there are quoted strings, use them as word boundaries
-    if trimmed.contains('"') || trimmed.contains('\'') {
-        quote_split(trimmed)
-    } else {
-        // No quotes — split on whitespace
-        let parts: Vec<&str> = trimmed.split_whitespace().collect();
-        if parts.is_empty() {
-            (String::new(), vec![])
-        } else {
-            // Use PATH-aware resolution: first component might contain slashes
-            (parts[0].to_string(), parts[1..].iter().map(|s| s.to_string()).collect())
-        }
-    }
-}
-
-/// Split a command string respecting double/single quoted segments.
-fn quote_split(command: &str) -> (String, Vec<String>) {
-    let mut words = Vec::new();
-    let mut current = String::new();
-    let mut in_single = false;
-    let mut in_double = false;
-
-    for ch in command.chars() {
-        match ch {
-            '\'' if !in_double => {
-                in_single = !in_single;
-            }
-            '"' if !in_single => {
-                in_double = !in_double;
-            }
-            c if !in_single && !in_double && c == ' ' => {
-                if !current.is_empty() {
-                    words.push(current.clone());
-                    current.clear();
-                }
-            }
-            c => {
-                current.push(c);
-            }
-        }
-    }
-    if !current.is_empty() {
-        words.push(current);
-    }
-
-    if words.is_empty() {
-        (String::new(), vec![])
-    } else {
-        (words[0].clone(), words[1..].to_vec())
-    }
-}
-
 // ─── HttpGet ────────────────────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
@@ -816,6 +739,7 @@ impl Tool for HttpGet {
 
         // Build client
         let client_builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(timeout_secs as u64));
         
         let client = client_builder.build().map_err(|e| {
@@ -943,6 +867,7 @@ impl Tool for HttpPost {
             .unwrap_or_default();
 
         let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(timeout_secs as u64))
             .build()
             .map_err(|e| anyhow!("Failed to build HTTP client: {}", e))?;

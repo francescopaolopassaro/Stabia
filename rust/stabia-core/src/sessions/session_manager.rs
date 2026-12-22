@@ -7,7 +7,7 @@ use rusqlite::{params, OptionalExtension, Connection, Row};
 use serde::{Deserialize, Serialize};
 
 use super::session::{Session, SessionState};
-use crate::permissions::PermissionPolicy;
+use crate::permissions::EditMode;
 use crate::config::ConfigStore;
 
 /// Manages the lifecycle and persistence of all sessions in this process.
@@ -120,7 +120,7 @@ impl SessionManager {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 session.id,
-                session.title,
+                crate::secrets::seal(&session.title).map_err(anyhow::Error::msg)?,
                 session.current_provider_id,
                 session.current_model_id,
                 session.permission_policy as i32,
@@ -147,10 +147,10 @@ impl SessionManager {
             params![
                 session_id,
                 format!("{}", message.role),
-                &message.content,
+                crate::secrets::seal(&message.content).map_err(anyhow::Error::msg)?,
                 message.tool_call_id.as_deref(),
                 Utc::now().to_rfc3339(),
-                tool_calls,
+                tool_calls.map(|t| crate::secrets::seal(&t)).transpose().map_err(anyhow::Error::msg)?,
             ],
         )?;
         Ok(())
@@ -188,6 +188,7 @@ impl SessionManager {
 
             let tool_calls: Option<String> = row.get(3)?;
             let tool_calls = tool_calls
+                .and_then(|stored| crate::secrets::open(&stored).ok())
                 .map(|json| serde_json::from_str(&json))
                 .transpose()
                 .map_err(|e| {
@@ -195,6 +196,8 @@ impl SessionManager {
                 })?
                 .unwrap_or_default();
 
+            // What another account wrote cannot be read: the text is lost, not the session.
+            let content = crate::secrets::open(&content).unwrap_or_default();
             Ok(crate::llm::ChatMessage {
                 tool_call_id,
                 tool_calls,
@@ -219,14 +222,14 @@ impl SessionManager {
     /// Convert a database row into a Session object.
     fn row_to_session(row: &Row) -> Result<Session, rusqlite::Error> {
         let id: String = row.get(0)?;
-        let title: String = row.get(1)?;
+        let title = crate::secrets::open(&row.get::<_, String>(1)?).unwrap_or_default();
         let provider_id: Option<String> = row.get(2)?;
         let model_id: Option<String> = row.get(3)?;
         let perm_policy = match row.get::<_, i32>(4)? {
-            1 => PermissionPolicy::Build,
-            2 => PermissionPolicy::Plan,
-            3 => PermissionPolicy::Auto,
-            _ => PermissionPolicy::AlwaysAsk,
+            1 => EditMode::AcceptEdits,
+            2 => EditMode::Plan,
+            3 => EditMode::Auto,
+            _ => EditMode::AlwaysAsk,
         };
         let is_persistent: bool = row.get(5)?;
         let prompt_tokens: u32 = row.get(6)?;

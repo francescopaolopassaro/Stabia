@@ -89,7 +89,7 @@ impl ExecutedJob {
                 let prefix_len = Self::OUTPUT_TRUNCATE_LIMIT / 2;
                 format!(
                     "{}\n... [truncated {} bytes, total {}] ...",
-                    &output[..prefix_len],
+                    &output[..output.floor_char_boundary(prefix_len)],
                     output.len() - Self::OUTPUT_TRUNCATE_LIMIT,
                     output.len()
                 )

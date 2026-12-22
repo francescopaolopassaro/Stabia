@@ -1,0 +1,1128 @@
+//! The state of the interface and what changes it: keys, agent events, permission requests.
+//! Each tab is a `Chat` with its own agent; `App` stands for the one in front.
+
+use std::collections::VecDeque;
+use std::ops::{Deref, DerefMut};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use crossterm::event::{
+    DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+};
+use futures::StreamExt;
+use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
+
+use stabia_core::agents::{Agent, AgentEvent, AgentSink, SendOutcome, SendResult};
+use stabia_core::free_router::FreeRouter;
+use stabia_core::jobs::builtin_tools::{register_builtins, shell_program};
+use stabia_core::jobs::ToolRegistry;
+use stabia_core::llm::catalog::{create_provider, presets, ProviderConfig, ProviderKind};
+use stabia_core::llm::providers::FreeRouterProvider;
+use stabia_core::llm::{ChatMessage, LlmProvider, ProviderError};
+use stabia_core::permissions::{
+    Approver, EditMode, PermissionChoice, PermissionGate, PermissionPolicy, PermissionRequest, PermissionRulesStore,
+    TrustState,
+};
+
+use crate::dock::{Stats, Tab};
+use crate::settings::{self, Settings};
+use crate::{commands, sessions, update, view};
+
+/// How long an approval ignores the keyboard, so that typing does not answer it by accident.
+const PROMPT_GUARD: Duration = Duration::from_millis(400);
+const MAX_ENTRIES: usize = 2000;
+const MAX_TABS: usize = 9;
+const DEFAULT_WINDOW: u64 = 128_000;
+/// Keys this early belong to the command that started the program, not to the entrance.
+const INTRO_GRACE: Duration = Duration::from_millis(800);
+
+#[derive(Default)]
+pub struct Options {
+    /// `None`: the default of the settings, else the Free Router.
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub base_url: Option<String>,
+    pub intro: bool,
+    /// Take up the last conversation of this folder.
+    pub resume_last: bool,
+}
+
+pub(crate) enum Msg {
+    Agent(u64, AgentEvent),
+    Ask(u64, PermissionRequest, bool, oneshot::Sender<PermissionChoice>),
+    Done(u64, Box<Agent>, Result<SendResult, ProviderError>),
+    Info(String),
+    Error(String),
+    /// A background command is over, possibly leaving the wizard at another question.
+    Finished(Mode),
+}
+
+pub(crate) enum Entry {
+    User(String),
+    Assistant(String),
+    Thinking(String),
+    /// `diff` holds the lines an edit removes (`-`) and adds (`+`).
+    Tool { id: String, name: String, title: String, ok: Option<bool>, output: String, diff: Vec<String> },
+    Notice(String),
+    Info(String),
+    Error(String),
+}
+
+/// What the input line is for.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub(crate) enum Mode {
+    #[default]
+    Chat,
+    /// Free Router wizard: choosing a provider among these ids.
+    Pick(Vec<String>),
+    /// Free Router wizard: asking for the settings in `left`, then for the key.
+    Field { provider: String, left: Vec<String>, settings: Vec<(String, String)> },
+}
+
+impl Mode {
+    pub fn is_secret(&self) -> bool {
+        matches!(self, Mode::Field { left, .. } if left.is_empty())
+    }
+}
+
+pub(crate) struct Ask {
+    pub chat: u64,
+    pub request: PermissionRequest,
+    pub offer_trust: bool,
+    reply: oneshot::Sender<PermissionChoice>,
+    since: Instant,
+    pub scroll: u16,
+    pub selected: usize,
+}
+
+impl Ask {
+    /// The answers on offer, in the order they are numbered.
+    pub fn choices(&self) -> Vec<(String, PermissionChoice)> {
+        let mut choices = vec![("Yes".to_string(), PermissionChoice::Once)];
+        if let Some(rule) = &self.request.always_rule {
+            choices.push((format!("Yes, and don't ask again for: {rule}"), PermissionChoice::Always));
+        }
+        if self.offer_trust {
+            choices.push(("Yes, and trust this folder".to_string(), PermissionChoice::TrustFolder));
+        }
+        choices.push(("No (esc)".to_string(), PermissionChoice::Deny));
+        choices
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Input {
+    pub text: String,
+    /// Byte position, always on a character.
+    pub cursor: usize,
+    history: Vec<String>,
+    at: usize,
+}
+
+impl Input {
+    /// Showing a line brought back from the history.
+    pub fn recalled(&self) -> bool {
+        self.at < self.history.len()
+    }
+
+    pub fn insert(&mut self, text: &str) {
+        self.text.insert_str(self.cursor, text);
+        self.cursor += text.len();
+    }
+
+    fn previous(&self) -> usize {
+        self.text[..self.cursor].chars().next_back().map_or(0, |c| self.cursor - c.len_utf8())
+    }
+
+    fn next(&self) -> usize {
+        self.text[self.cursor..].chars().next().map_or(self.cursor, |c| self.cursor + c.len_utf8())
+    }
+
+    fn set(&mut self, text: String) {
+        self.cursor = text.len();
+        self.text = text;
+    }
+
+    pub fn take(&mut self, remember: bool) -> String {
+        let text = std::mem::take(&mut self.text);
+        self.cursor = 0;
+        if remember && !text.trim().is_empty() {
+            self.history.push(text.clone());
+        }
+        self.at = self.history.len();
+        text
+    }
+
+    pub fn key(&mut self, key: KeyEvent) {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL) && !key.modifiers.contains(KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Char('j') if control => self.insert("\n"),
+            KeyCode::Char('u') if control => self.set(String::new()),
+            KeyCode::Char(c) if !control => self.insert(c.encode_utf8(&mut [0; 4])),
+            KeyCode::Backspace => {
+                let from = self.previous();
+                self.text.replace_range(from..self.cursor, "");
+                self.cursor = from;
+            }
+            KeyCode::Delete => {
+                let to = self.next();
+                self.text.replace_range(self.cursor..to, "");
+            }
+            KeyCode::Left => self.cursor = self.previous(),
+            KeyCode::Right => self.cursor = self.next(),
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::End => self.cursor = self.text.len(),
+            KeyCode::Up if self.at > 0 => {
+                self.at -= 1;
+                self.set(self.history[self.at].clone());
+            }
+            KeyCode::Down if self.at < self.history.len() => {
+                self.at += 1;
+                self.set(self.history.get(self.at).cloned().unwrap_or_default());
+            }
+            _ => {}
+        }
+    }
+}
+
+struct Sink(u64, mpsc::UnboundedSender<Msg>);
+
+impl AgentSink for Sink {
+    fn event(&self, event: AgentEvent) {
+        let _ = self.1.send(Msg::Agent(self.0, event));
+    }
+}
+
+struct Asker(u64, mpsc::UnboundedSender<Msg>);
+
+#[async_trait]
+impl Approver for Asker {
+    async fn ask(&self, request: &PermissionRequest, offer_trust: bool) -> PermissionChoice {
+        let (reply, answer) = oneshot::channel();
+        if self.1.send(Msg::Ask(self.0, request.clone(), offer_trust, reply)).is_err() {
+            return PermissionChoice::Deny;
+        }
+        answer.await.unwrap_or(PermissionChoice::Deny)
+    }
+}
+
+/// One tab.
+pub(crate) struct Chat {
+    pub id: u64,
+    /// `None` while a turn is running: the agent is with its task.
+    pub agent: Option<Box<Agent>>,
+    pub policy: Arc<PermissionPolicy>,
+    pub entries: Vec<Entry>,
+    pub cancel: Option<CancellationToken>,
+    /// Lines scrolled up from the bottom of the transcript.
+    pub scroll: usize,
+    pub provider_name: String,
+    pub model: String,
+    pub tokens: (u64, u64),
+    /// When the running turn began.
+    pub turn: Instant,
+    pub stats: Stats,
+    /// Under which id it is saved.
+    pub session: Option<String>,
+    pub title: String,
+}
+
+/// The argument that says what a tool call is about.
+fn title(name: &str, arguments: &serde_json::Value) -> String {
+    let main = ["command", "file", "path", "pattern", "url", "source", "directory"]
+        .iter()
+        .find_map(|k| arguments[k].as_str());
+    let shown = match name {
+        "shell_execute" => "Shell",
+        "file_read" => "Read",
+        "file_write" => "Write",
+        "file_replace" => "Update",
+        "glob_search" => "Glob",
+        "grep_search" => "Grep",
+        "dir_list" => "List",
+        "dir_tree" => "Tree",
+        "http_get" => "Fetch",
+        "http_post" => "Post",
+        "create_dir" => "Mkdir",
+        "delete_file" => "Delete",
+        "rename_file" => "Rename",
+        "todo_write" => "Tasks",
+        other => other,
+    };
+    match main {
+        Some(main) => format!("{shown}({})", main.lines().next().unwrap_or_default()),
+        None => shown.to_string(),
+    }
+}
+
+/// What an edit is about to change, read from the call itself.
+fn diff(name: &str, arguments: &serde_json::Value) -> Vec<String> {
+    let lines = |mark: char, text: &str| text.lines().map(|l| format!("{mark}{l}")).collect::<Vec<_>>();
+    match name {
+        "file_write" => lines('+', arguments["content"].as_str().unwrap_or_default()),
+        "file_replace" => arguments["replacements"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|r| {
+                let mut both = lines('-', r["find"].as_str().unwrap_or_default());
+                both.extend(lines('+', r["replacement"].as_str().unwrap_or_default()));
+                both
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The transcript of a saved conversation.
+pub(crate) fn entries_of(messages: &[ChatMessage]) -> Vec<Entry> {
+    use stabia_core::llm::ChatRole;
+    let mut entries = Vec::new();
+    for message in messages {
+        match message.role {
+            ChatRole::User => entries.push(Entry::User(message.content.clone())),
+            ChatRole::Assistant => {
+                if !message.content.trim().is_empty() {
+                    entries.push(Entry::Assistant(message.content.clone()));
+                }
+                entries.extend(message.tool_calls.iter().map(|c| Entry::Tool {
+                    id: c.id.clone(),
+                    name: c.name.clone(),
+                    title: title(&c.name, &c.arguments),
+                    ok: Some(true),
+                    output: String::new(),
+                    diff: diff(&c.name, &c.arguments),
+                }));
+            }
+            ChatRole::Tool => {
+                let call = entries.iter_mut().rev().find(
+                    |e| matches!(e, Entry::Tool { id, .. } if Some(id) == message.tool_call_id.as_ref()),
+                );
+                if let Some(Entry::Tool { output, .. }) = call {
+                    *output = message.content.clone();
+                }
+            }
+            ChatRole::System => {}
+        }
+    }
+    entries
+}
+
+impl Chat {
+    pub fn push(&mut self, entry: Entry) {
+        self.entries.push(entry);
+        if self.entries.len() > MAX_ENTRIES {
+            self.entries.drain(..self.entries.len() - MAX_ENTRIES);
+        }
+    }
+
+    fn agent_event(&mut self, event: AgentEvent) {
+        match event {
+            AgentEvent::Text(t) => match self.entries.last_mut() {
+                Some(Entry::Assistant(text)) => text.push_str(&t),
+                _ => self.push(Entry::Assistant(t)),
+            },
+            AgentEvent::Thinking(t) => match self.entries.last_mut() {
+                Some(Entry::Thinking(text)) => text.push_str(&t),
+                _ => self.push(Entry::Thinking(t)),
+            },
+            AgentEvent::ToolStarted { id, name, arguments } => {
+                self.stats.started(&name);
+                let (title, diff) = (title(&name, &arguments), diff(&name, &arguments));
+                self.push(Entry::Tool { id, name, title, ok: None, output: String::new(), diff });
+            }
+            AgentEvent::ToolFinished { id, ok, output, .. } => {
+                let call = self.entries.iter_mut().rev().find(|e| matches!(e, Entry::Tool { id: i, ok: None, .. } if *i == id));
+                if let Some(Entry::Tool { name, title, ok: state, output: shown, .. }) = call {
+                    *state = Some(ok);
+                    self.stats.finished(name, title, ok);
+                    *shown = output;
+                }
+            }
+            AgentEvent::Notice(text) => {
+                self.stats.log(&text);
+                match self.entries.last_mut() {
+                    // A countdown replaces itself instead of piling up.
+                    Some(Entry::Notice(last)) if text.contains("every route is resting") && last.contains("every route is resting") => {
+                        *last = text;
+                    }
+                    _ => self.push(Entry::Notice(text)),
+                }
+            }
+            AgentEvent::Usage(u) => {
+                self.stats.usage(u.input_tokens, u.output_tokens);
+                self.tokens.0 += u.input_tokens;
+                self.tokens.1 += u.output_tokens;
+            }
+            AgentEvent::Tasks(tasks) => self.stats.tasks = tasks,
+            AgentEvent::Compacted => self.push(Entry::Notice("conversation compacted to a summary".into())),
+        }
+    }
+}
+
+pub(crate) struct App {
+    pub chats: Vec<Chat>,
+    pub active: usize,
+    next_id: u64,
+    pub router: Arc<FreeRouter>,
+    rules: Arc<PermissionRulesStore>,
+    pub root: PathBuf,
+    pub settings: Settings,
+    pub sessions: Option<sessions::Store>,
+    pub tx: mpsc::UnboundedSender<Msg>,
+    pub input: Input,
+    pub mode: Mode,
+    pub asks: VecDeque<Ask>,
+    /// A wizard or `/freerouter` task is running.
+    pub working: bool,
+    pub started: Instant,
+    /// When the entrance began; `None` once over.
+    pub intro: Option<Instant>,
+    pub quit: bool,
+    pub dock_tab: Tab,
+    pub dock_shown: bool,
+    /// The command highlighted in the menu.
+    pub menu: usize,
+    quit_armed: Option<Instant>,
+}
+
+impl Deref for App {
+    type Target = Chat;
+    fn deref(&self) -> &Chat {
+        &self.chats[self.active]
+    }
+}
+
+impl DerefMut for App {
+    fn deref_mut(&mut self) -> &mut Chat {
+        &mut self.chats[self.active]
+    }
+}
+
+/// The provider asked for on the command line or with `/model`.
+pub(crate) fn provider_for(
+    id: &str,
+    model: Option<&str>,
+    base_url: Option<&str>,
+    router: &Arc<FreeRouter>,
+    saved: &Settings,
+) -> Result<Arc<dyn LlmProvider>, String> {
+    let mut config = match saved.providers.get(id) {
+        Some(provider) => provider.config(id)?,
+        None => ProviderConfig::from_preset(id).ok_or_else(|| {
+            let known: Vec<&str> =
+                saved.providers.keys().map(String::as_str).chain(presets().iter().map(|p| p.id)).collect();
+            format!("unknown provider '{id}'. Known: {}", known.join(", "))
+        })?,
+    };
+    if let Some(model) = model {
+        config.model = model.to_string();
+    }
+    if config.kind == ProviderKind::FreeRouter {
+        // Shared with `/freerouter`, so that what is set up there is used at once.
+        return Ok(Arc::new(FreeRouterProvider::new(config.id, config.name, config.model, Arc::clone(router))));
+    }
+    if let Some(url) = base_url {
+        config.base_url = url.to_string();
+    }
+    if config.model.is_empty() {
+        return Err(format!("'{id}' has no default model: give one"));
+    }
+    let variable = format!("{}_API_KEY", id.to_uppercase().replace('-', "_"));
+    if config.api_key.is_none() {
+        config.api_key = std::env::var(variable).or_else(|_| std::env::var("STABIA_API_KEY")).ok();
+    }
+    create_provider(config).map(Arc::from).map_err(|e| e.to_string())
+}
+
+pub(crate) fn system_prompt(root: &std::path::Path, trusted: bool) -> String {
+    let (shell, _, _) = shell_program();
+    let mut prompt = format!(
+        "You are Stabia, a coding agent working in a terminal for the person you are talking to.\n\
+         Working folder: {}\nOperating system: {}\nShell: {}\n\
+         Read before you change, keep changes to what was asked, and check your work by running it \
+         when you can. For work of several steps keep the list with todo_write. Say plainly what you \
+         did and what failed. Answer in the language of the user.",
+        root.display(),
+        std::env::consts::OS,
+        shell.file_stem().and_then(|s| s.to_str()).unwrap_or("sh"),
+    );
+    // A project's own instructions, only from a folder the user trusts.
+    if trusted {
+        for name in ["STABIA.md", "AGENTS.md", "CLAUDE.md"] {
+            if let Ok(text) = std::fs::read_to_string(root.join(name)) {
+                let text: String = text.chars().take(20_000).collect();
+                prompt.push_str(&format!("\n\n# Instructions of this project ({name})\n{text}"));
+            }
+        }
+    }
+    prompt
+}
+
+impl App {
+    /// A new conversation answered by `provider`.
+    fn chat(&mut self, provider: Arc<dyn LlmProvider>) -> Chat {
+        self.next_id += 1;
+        let id = self.next_id;
+        let edits = self.rules.edit_mode(&self.root).unwrap_or_default();
+        let (_, _, posix) = shell_program();
+        let policy = Arc::new(
+            PermissionPolicy::new(self.root.clone(), Arc::clone(&self.rules), edits).with_posix_shell(posix),
+        );
+        let mut tools = ToolRegistry::new(self.root.clone());
+        register_builtins(&mut tools);
+        let provider_name = provider.display_name().to_string();
+        let model = provider.model_id().to_string();
+        let window = if provider.provider_id() == "free-router" { self.router.suggested_window() } else { DEFAULT_WINDOW };
+        let agent = Agent::new(
+            provider,
+            tools,
+            Arc::clone(&policy),
+            Arc::new(PermissionGate::new(Asker(id, self.tx.clone()))),
+            Arc::new(Sink(id, self.tx.clone())),
+            system_prompt(&self.root, policy.trust() == TrustState::Trusted),
+        )
+        .with_context_window(window);
+        Chat {
+            id,
+            agent: Some(Box::new(agent)),
+            policy,
+            entries: Vec::new(),
+            cancel: None,
+            scroll: 0,
+            provider_name,
+            model,
+            tokens: (0, 0),
+            turn: Instant::now(),
+            stats: Stats::new(window),
+            session: None,
+            title: String::new(),
+        }
+    }
+
+    pub fn new_tab(&mut self, provider: &str, model: Option<&str>) -> Result<(), String> {
+        if self.chats.len() >= MAX_TABS {
+            return Err(format!("{MAX_TABS} tabs are enough: close one with /tab close"));
+        }
+        let provider = provider_for(provider, model, None, &self.router, &self.settings)?;
+        let chat = self.chat(provider);
+        self.chats.push(chat);
+        self.active = self.chats.len() - 1;
+        Ok(())
+    }
+
+    pub fn close_tab(&mut self) {
+        if self.chats.len() == 1 {
+            self.quit = true;
+            return;
+        }
+        self.stop();
+        self.chats.remove(self.active);
+        self.active = self.active.min(self.chats.len() - 1);
+    }
+
+    pub fn default_provider(&self) -> String {
+        self.settings.default_provider.clone().unwrap_or_else(|| "free-router".into())
+    }
+
+    pub fn info(&mut self, text: impl Into<String>) {
+        self.push(Entry::Info(text.into()));
+    }
+
+    pub fn error(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        self.stats.log(&text);
+        self.push(Entry::Error(text));
+    }
+
+    pub fn busy(&self) -> bool {
+        self.cancel.is_some() || self.working
+    }
+
+    pub fn replay_intro(&mut self) {
+        self.intro = Some(Instant::now());
+    }
+
+    pub fn end_intro(&mut self) {
+        self.intro = None;
+    }
+
+    fn send(&mut self, prompt: String) {
+        let Some(mut agent) = self.agent.take() else {
+            return;
+        };
+        if self.title.is_empty() {
+            self.title = prompt.lines().next().unwrap_or_default().chars().take(60).collect();
+        }
+        self.push(Entry::User(prompt.clone()));
+        let cancel = CancellationToken::new();
+        self.cancel = Some(cancel.clone());
+        self.scroll = 0;
+        self.turn = Instant::now();
+        let (tx, id) = (self.tx.clone(), self.id);
+        tokio::spawn(async move {
+            let result = agent.send(prompt, cancel).await;
+            let _ = tx.send(Msg::Done(id, agent, result));
+        });
+    }
+
+    /// Summarises the conversation in front to free room.
+    pub fn compact(&mut self) {
+        let Some(mut agent) = self.agent.take() else {
+            return self.error("A turn is running: stop it first (Esc).");
+        };
+        let cancel = CancellationToken::new();
+        self.cancel = Some(cancel.clone());
+        self.turn = Instant::now();
+        let (tx, id) = (self.tx.clone(), self.id);
+        tokio::spawn(async move {
+            let result = agent
+                .compact(cancel)
+                .await
+                .map(|()| SendResult { text: String::new(), outcome: SendOutcome::Completed });
+            let _ = tx.send(Msg::Done(id, agent, result));
+        });
+    }
+
+    fn save(&mut self, at: usize) {
+        let (Some(store), Some(chat)) = (&mut self.sessions, self.chats.get_mut(at)) else {
+            return;
+        };
+        let Some(agent) = &chat.agent else {
+            return;
+        };
+        match store.save(chat.session.as_deref(), &self.root, &chat.title, agent.messages()) {
+            Ok(id) => chat.session = id,
+            Err(e) => chat.stats.log(&format!("the session could not be saved: {e}")),
+        }
+    }
+
+    /// Puts a saved conversation in the tab in front.
+    pub fn resume(&mut self, session: &str) {
+        let Some(store) = &self.sessions else {
+            return self.error("Sessions are not available.");
+        };
+        match store.load(session) {
+            Ok((title, messages)) => {
+                let Some(agent) = self.agent.as_mut() else {
+                    return self.error("A turn is running: stop it first (Esc).");
+                };
+                agent.restore(messages);
+                let entries = entries_of(agent.messages());
+                self.entries = entries;
+                self.title = title;
+                self.session = Some(session.to_string());
+                self.info("Conversation resumed.");
+            }
+            Err(e) => self.error(format!("could not resume: {e}")),
+        }
+    }
+
+    pub fn message(&mut self, message: Msg) {
+        match message {
+            Msg::Agent(id, event) => {
+                if let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) {
+                    chat.agent_event(event);
+                }
+            }
+            Msg::Ask(chat, request, offer_trust, reply) => {
+                self.end_intro();
+                self.asks.push_back(Ask { chat, request, offer_trust, reply, since: Instant::now(), scroll: 0, selected: 0 });
+            }
+            Msg::Done(id, agent, result) => {
+                let Some(at) = self.chats.iter().position(|c| c.id == id) else {
+                    return;
+                };
+                let chat = &mut self.chats[at];
+                chat.agent = Some(agent);
+                chat.cancel = None;
+                match result {
+                    Ok(_) => {}
+                    Err(ProviderError::Cancelled) => chat.push(Entry::Notice("stopped".into())),
+                    Err(e) => {
+                        chat.stats.log(&e.to_string());
+                        chat.push(Entry::Error(e.to_string()));
+                    }
+                }
+                self.asks.retain(|a| a.chat != id);
+                self.save(at);
+            }
+            Msg::Info(text) => self.info(text),
+            Msg::Error(text) => self.error(text),
+            Msg::Finished(mode) => {
+                self.working = false;
+                self.mode = mode;
+            }
+        }
+    }
+
+    fn answer(&mut self, choice: PermissionChoice) {
+        if let Some(ask) = self.asks.pop_front() {
+            let _ = ask.reply.send(choice);
+        }
+        if let Some(next) = self.asks.front_mut() {
+            next.since = Instant::now();
+        }
+    }
+
+    fn approval_key(&mut self, key: KeyEvent) {
+        let Some(ask) = self.asks.front_mut() else {
+            return;
+        };
+        let choices = ask.choices();
+        let ready = ask.since.elapsed() >= PROMPT_GUARD;
+        let chosen = match key.code {
+            KeyCode::PageUp => {
+                ask.scroll = ask.scroll.saturating_sub(3);
+                None
+            }
+            KeyCode::PageDown => {
+                ask.scroll = ask.scroll.saturating_add(3);
+                None
+            }
+            KeyCode::Up => {
+                ask.selected = ask.selected.saturating_sub(1);
+                None
+            }
+            KeyCode::Down => {
+                ask.selected = (ask.selected + 1).min(choices.len() - 1);
+                None
+            }
+            KeyCode::Enter => choices.get(ask.selected).map(|c| c.1),
+            KeyCode::Char('y' | 's') => Some(PermissionChoice::Once),
+            KeyCode::Char('n') | KeyCode::Esc => Some(PermissionChoice::Deny),
+            KeyCode::Char(c) => c
+                .to_digit(10)
+                .and_then(|n| choices.get((n as usize).checked_sub(1)?))
+                .map(|c| c.1),
+            _ => None,
+        };
+        if let Some(choice) = chosen.filter(|_| ready) {
+            self.answer(choice);
+        }
+    }
+
+    /// The commands matching what is being typed; empty when there is no menu.
+    pub fn matches(&self) -> Vec<(&'static str, &'static str)> {
+        let typed = self.input.text.as_str();
+        if self.mode != Mode::Chat || !typed.starts_with('/') || typed.contains(char::is_whitespace) || self.input.recalled() {
+            return Vec::new();
+        }
+        commands::MENU.iter().copied().filter(|(name, _)| name.starts_with(typed)).collect()
+    }
+
+    /// Stops the turn of the tab in front.
+    fn stop(&mut self) {
+        if let Some(cancel) = &self.cancel {
+            cancel.cancel();
+        }
+        let id = self.id;
+        let (mine, others): (VecDeque<Ask>, VecDeque<Ask>) = std::mem::take(&mut self.asks).into_iter().partition(|a| a.chat == id);
+        self.asks = others;
+        for ask in mine {
+            let _ = ask.reply.send(PermissionChoice::Deny);
+        }
+    }
+
+    pub fn cycle_mode(&mut self) {
+        let next = match self.policy.edits() {
+            EditMode::AlwaysAsk => EditMode::AcceptEdits,
+            EditMode::AcceptEdits => EditMode::Plan,
+            EditMode::Plan => EditMode::Auto,
+            EditMode::Auto => EditMode::AlwaysAsk,
+        };
+        self.set_mode(next);
+    }
+
+    pub fn set_mode(&mut self, mode: EditMode) {
+        self.policy.set_edits(mode);
+        if let Err(e) = self.policy.rules().set_edit_mode(self.policy.root(), mode) {
+            self.error(format!("the mode could not be saved: {e}"));
+        }
+    }
+
+    fn submit(&mut self) {
+        let secret = self.mode.is_secret();
+        if self.mode != Mode::Chat {
+            if !self.working {
+                let text = self.input.take(false);
+                commands::wizard_answer(self, text.trim().to_string());
+            }
+            return;
+        }
+        let text = self.input.text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        if text.starts_with('/') {
+            self.input.take(!secret);
+            commands::run(self, &text);
+        } else if !self.busy() {
+            self.input.take(true);
+            self.send(text);
+        }
+    }
+
+    pub fn key(&mut self, key: KeyEvent) {
+        if key.kind == KeyEventKind::Release {
+            return;
+        }
+        if let Some(since) = self.intro {
+            let quits = key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+            if !quits {
+                if key.kind == KeyEventKind::Press && since.elapsed() >= INTRO_GRACE {
+                    self.end_intro();
+                }
+                return;
+            }
+            self.end_intro();
+        }
+        // AltGr arrives as Ctrl+Alt: it types characters and is no shortcut.
+        let control = key.modifiers.contains(KeyModifiers::CONTROL) && !key.modifiers.contains(KeyModifiers::ALT);
+        let alt = key.modifiers.contains(KeyModifiers::ALT) && !key.modifiers.contains(KeyModifiers::CONTROL);
+        if control && key.code == KeyCode::Char('c') {
+            if self.cancel.is_some() {
+                self.stop();
+            } else if self.quit_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                self.quit = true;
+            } else {
+                self.quit_armed = Some(Instant::now());
+                self.info("Press Ctrl+C again to quit.");
+            }
+            return;
+        }
+        if !self.asks.is_empty() {
+            self.approval_key(key);
+            return;
+        }
+        match key.code {
+            KeyCode::Char('t') if control => {
+                let provider = self.default_provider();
+                if let Err(e) = self.new_tab(&provider, None) {
+                    self.error(e);
+                }
+                return;
+            }
+            KeyCode::Char(c @ '1'..='9') if alt => {
+                let at = usize::from(c as u8 - b'1');
+                if at < self.chats.len() {
+                    self.active = at;
+                }
+                return;
+            }
+            _ => {}
+        }
+        let menu = self.matches();
+        if !menu.is_empty() {
+            let at = self.menu.min(menu.len() - 1);
+            let complete = |input: &mut Input| {
+                input.text.clear();
+                input.cursor = 0;
+                input.insert(menu[at].0);
+            };
+            match key.code {
+                KeyCode::Up => {
+                    self.menu = at.checked_sub(1).unwrap_or(menu.len() - 1);
+                    return;
+                }
+                KeyCode::Down => {
+                    self.menu = (at + 1) % menu.len();
+                    return;
+                }
+                KeyCode::Tab => {
+                    complete(&mut self.input);
+                    self.input.insert(" ");
+                    return;
+                }
+                KeyCode::Enter => complete(&mut self.input),
+                _ => {}
+            }
+        }
+        let before = self.input.text.clone();
+        match key.code {
+            KeyCode::F(2) => self.dock_shown = !self.dock_shown,
+            KeyCode::F(3) => {
+                self.dock_tab = self.dock_tab.next();
+                self.dock_shown = true;
+            }
+            KeyCode::Char('?') if self.input.text.is_empty() && self.mode == Mode::Chat => self.info(commands::HELP),
+            KeyCode::Esc if self.mode != Mode::Chat && !self.working => {
+                self.mode = Mode::Chat;
+                self.input.take(false);
+                self.info("Setup left.");
+            }
+            KeyCode::Esc => self.stop(),
+            KeyCode::BackTab => self.cycle_mode(),
+            KeyCode::Enter if key.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) => self.input.insert("\n"),
+            KeyCode::Enter => self.submit(),
+            KeyCode::PageUp => self.scroll += 8,
+            KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(8),
+            _ => self.input.key(key),
+        }
+        if self.input.text != before {
+            self.menu = 0;
+        }
+    }
+
+    fn event(&mut self, event: Event) {
+        match event {
+            Event::Key(key) => self.key(key),
+            Event::Paste(text) if self.asks.is_empty() && self.intro.is_none() => {
+                self.input.insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
+            }
+            _ => {}
+        }
+    }
+
+    /// Opens the first tab for the current folder.
+    pub fn new(options: &Options) -> anyhow::Result<(Self, mpsc::UnboundedReceiver<Msg>)> {
+        let root = std::env::current_dir()?;
+        let home = settings::home();
+        let saved = Settings::load(&home).map_err(anyhow::Error::msg)?;
+        let chosen = options.provider.clone().or_else(|| saved.default_provider.clone());
+        let chosen = chosen.unwrap_or_else(|| "free-router".into());
+        let router = Arc::new(FreeRouter::open_or_recover(&home.join("freerouter")).map_err(anyhow::Error::msg)?);
+        let provider = provider_for(&chosen, options.model.as_deref(), options.base_url.as_deref(), &router, &saved)
+            .map_err(anyhow::Error::msg)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        // Tests must not write among the user's conversations.
+        let store = if cfg!(test) { None } else { sessions::Store::open(&home).ok() };
+        let mut app = Self {
+            chats: Vec::new(),
+            active: 0,
+            next_id: 0,
+            router,
+            rules: Arc::new(PermissionRulesStore::open(home.join("permissions.json"))),
+            root,
+            settings: saved,
+            sessions: store,
+            tx,
+            input: Input::default(),
+            mode: Mode::Chat,
+            asks: VecDeque::new(),
+            working: false,
+            started: Instant::now(),
+            intro: None,
+            quit: false,
+            dock_tab: Tab::Agent,
+            dock_shown: true,
+            menu: 0,
+            quit_armed: None,
+        };
+        let first = app.chat(provider);
+        app.chats.push(first);
+        if options.resume_last {
+            let last = app.sessions.as_ref().and_then(|s| s.list(&app.root).ok()?.into_iter().next());
+            match last {
+                Some(found) => app.resume(&found.id),
+                None => app.info("No earlier conversation in this folder."),
+            }
+        }
+        if app.policy.trust() == TrustState::Unknown {
+            app.info("This folder is not trusted yet: /trust yes to trust it.");
+        }
+        if chosen == "free-router" && !app.router.has_keys() {
+            app.info("No free provider connected yet: type /freerouter to add one.");
+        }
+        Ok((app, rx))
+    }
+}
+
+pub async fn run(options: Options) -> anyhow::Result<()> {
+    let (mut app, mut rx) = App::new(&options)?;
+    let updates = app.router.start_auto_update();
+    if app.settings.auto_update() {
+        update::in_background(app.tx.clone());
+    }
+    let mut terminal = ratatui::init();
+    let _ = crossterm::execute!(std::io::stdout(), EnableBracketedPaste);
+    // What was typed to start the program is not for the program.
+    while crossterm::event::poll(Duration::ZERO).unwrap_or(false) {
+        let _ = crossterm::event::read();
+    }
+    if options.intro {
+        app.replay_intro();
+    }
+    let mut events = EventStream::new();
+    let mut tick = tokio::time::interval(Duration::from_millis(50));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let result = loop {
+        if app.intro.is_some_and(|t| t.elapsed() >= view::INTRO) {
+            app.intro = None;
+        }
+        crate::dock::refresh(&mut app);
+        if let Err(e) = terminal.draw(|frame| view::draw(frame, &mut app)) {
+            break Err(e.into());
+        }
+        tokio::select! {
+            event = events.next() => match event {
+                Some(Ok(event)) => app.event(event),
+                Some(Err(e)) => break Err(e.into()),
+                None => break Ok(()),
+            },
+            Some(message) = rx.recv() => {
+                app.message(message);
+                // Take what else is waiting before drawing again.
+                while let Ok(more) = rx.try_recv() {
+                    app.message(more);
+                }
+            }
+            _ = tick.tick() => {}
+        }
+        if app.quit {
+            break Ok(());
+        }
+    };
+    for chat in &app.chats {
+        if let Some(cancel) = &chat.cancel {
+            cancel.cancel();
+        }
+    }
+    updates.abort();
+    let _ = crossterm::execute!(std::io::stdout(), DisableBracketedPaste);
+    ratatui::restore();
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn app() -> (App, mpsc::UnboundedReceiver<Msg>) {
+        let options = Options { provider: Some("free-router".into()), ..Default::default() };
+        App::new(&options).unwrap()
+    }
+
+    fn screen(app: &mut App, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| view::draw(f, app)).unwrap();
+        terminal.backend().buffer().content.iter().map(|c| c.symbol()).collect()
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        app.key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    #[tokio::test]
+    async fn the_entrance_fills_the_screen_then_leaves_the_wasp_top_right() {
+        let (mut app, _rx) = app();
+        for (w, h) in [(20, 6), (60, 18), (120, 40)] {
+            for ms in [0, 1200, 2500, 2900] {
+                app.intro = Some(Instant::now() - Duration::from_millis(ms));
+                screen(&mut app, w, h);
+            }
+        }
+        app.intro = Some(Instant::now() - Duration::from_millis(1500));
+        let shown = screen(&mut app, 120, 40);
+        assert!(shown.contains("I A   A G E N T") && !shown.contains("post fata"));
+        app.intro = Some(Instant::now());
+        press(&mut app, KeyCode::Enter);
+        assert!(app.intro.is_some(), "the key that launched the program does not skip");
+        app.intro = Some(Instant::now() - INTRO_GRACE);
+        press(&mut app, KeyCode::Char('x'));
+        assert!(app.intro.is_none() && app.input.text.is_empty(), "the key only skips");
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        terminal.draw(|f| view::draw(f, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let painted = |x: u16, y: u16| matches!(buffer[(x, y)].symbol(), "▀" | "▄");
+        assert!((95..120).any(|x| painted(x, 5)), "the avatar is on the right");
+        assert!((0..60).all(|x| !painted(x, 5)));
+    }
+
+    #[tokio::test]
+    async fn an_approval_waits_for_a_deliberate_key() {
+        let (mut app, _rx) = app();
+        let (reply, mut answer) = oneshot::channel();
+        let request = PermissionRequest::new(stabia_core::permissions::PermissionKind::Shell, "rm -rf build\u{1b}[2J", None);
+        app.message(Msg::Ask(app.id, request, false, reply));
+        let shown = screen(&mut app, 100, 30);
+        assert!(shown.contains("rm -rf build") && !shown.contains('\u{1b}'));
+        press(&mut app, KeyCode::Char('1'));
+        assert!(answer.try_recv().is_err(), "typed too soon");
+        app.asks[0].since = Instant::now() - PROMPT_GUARD;
+        press(&mut app, KeyCode::Char('3'));
+        assert!(answer.try_recv().is_err(), "there are only two answers");
+        press(&mut app, KeyCode::Char('1'));
+        assert_eq!(answer.try_recv().unwrap(), PermissionChoice::Once);
+    }
+
+    #[tokio::test]
+    async fn the_wizard_goes_from_the_list_to_a_hidden_key() {
+        let (mut app, _rx) = app();
+        app.input.insert("/freerouter");
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(&app.mode, Mode::Pick(ids) if !ids.is_empty()));
+        app.input.insert("groq");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.mode.is_secret(), "{:?}", app.mode);
+        app.input.insert("very-secret");
+        assert!(!screen(&mut app, 100, 30).contains("very-secret"));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.mode == Mode::Chat && app.input.text.is_empty());
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.input.text, "/freerouter", "secrets stay out of the history");
+    }
+
+    #[tokio::test]
+    async fn the_menu_completes_commands_and_the_docks_switch() {
+        let (mut app, _rx) = app();
+        app.input.insert("/mo");
+        assert_eq!(app.matches().len(), 2);
+        assert!(screen(&mut app, 130, 40).contains("/model"));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.input.text, "/mode ");
+
+        for tab in Tab::ALL {
+            app.dock_tab = tab;
+            crate::dock::refresh(&mut app);
+            assert!(screen(&mut app, 140, 40).contains(tab.name()), "{tab:?}");
+        }
+        press(&mut app, KeyCode::F(2));
+        assert!(!screen(&mut app, 140, 40).contains("F3 next"));
+    }
+
+    #[tokio::test]
+    async fn tabs_keep_their_own_conversation() {
+        let (mut app, _rx) = app();
+        app.message(Msg::Agent(app.id, AgentEvent::Text("in the first".into())));
+        let first = app.id;
+        app.new_tab("free-router", None).unwrap();
+        assert!(app.entries.iter().all(|e| !matches!(e, Entry::Assistant(_))));
+        // What the first agent says while the second is in front goes to the first.
+        app.message(Msg::Agent(first, AgentEvent::Text(", still".into())));
+        app.key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::ALT));
+        assert!(screen(&mut app, 120, 40).contains("in the first, still"));
+        app.active = 1;
+        app.close_tab();
+        assert_eq!(app.chats.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn edits_show_what_changes() {
+        let (mut app, _rx) = app();
+        let arguments = serde_json::json!({"file": "a.rs", "replacements": [{"find": "old line", "replacement": "new line"}]});
+        app.message(Msg::Agent(app.id, AgentEvent::ToolStarted { id: "1".into(), name: "file_replace".into(), arguments }));
+        app.message(Msg::Agent(app.id, AgentEvent::Text("# Title\n- **bold** and `code`".into())));
+        let shown = screen(&mut app, 100, 30);
+        for expected in ["Update(a.rs)", "- old line", "+ new line", "Title", "• bold and code"] {
+            assert!(shown.contains(expected), "{expected}");
+        }
+    }
+
+    #[tokio::test]
+    async fn editing_handles_characters_wider_than_a_byte() {
+        let mut input = Input::default();
+        input.insert("città");
+        for code in [KeyCode::Backspace, KeyCode::Left, KeyCode::Delete, KeyCode::Char('è')] {
+            input.key(KeyEvent::new(code, KeyModifiers::NONE));
+        }
+        assert_eq!(input.text, "citè");
+    }
+}

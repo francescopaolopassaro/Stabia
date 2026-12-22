@@ -1,0 +1,201 @@
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
+
+use super::*;
+use crate::jobs::{builtin_tools, ToolRegistry};
+use crate::llm::{LlmResponse, MockProvider, StopReason, ToolCall};
+use crate::permissions::{
+    Approver, EditMode, PermissionChoice, PermissionGate, PermissionPolicy, PermissionRequest,
+    PermissionRulesStore, TrustState,
+};
+
+#[derive(Default)]
+struct Events(Mutex<Vec<AgentEvent>>);
+
+impl AgentSink for Events {
+    fn event(&self, event: AgentEvent) {
+        self.0.lock().unwrap().push(event);
+    }
+}
+
+struct Script(PermissionChoice, Arc<Mutex<Vec<String>>>);
+
+#[async_trait]
+impl Approver for Script {
+    async fn ask(&self, request: &PermissionRequest, _: bool) -> PermissionChoice {
+        self.1.lock().unwrap().push(request.display.clone());
+        self.0
+    }
+}
+
+fn calls(calls: &[(&str, Value)]) -> LlmResponse {
+    LlmResponse {
+        tool_calls: calls
+            .iter()
+            .enumerate()
+            .map(|(i, (name, args))| ToolCall {
+                id: format!("c{i}"),
+                name: name.to_string(),
+                arguments: args.clone(),
+            })
+            .collect(),
+        stop_reason: StopReason::ToolUse,
+        ..Default::default()
+    }
+}
+
+fn says(text: &str) -> LlmResponse {
+    LlmResponse {
+        text: text.into(),
+        ..Default::default()
+    }
+}
+
+struct Run {
+    work: PathBuf,
+    provider: Arc<MockProvider>,
+    asked: Arc<Mutex<Vec<String>>>,
+    agent: Agent,
+}
+
+fn run(choice: PermissionChoice, responses: Vec<LlmResponse>) -> Run {
+    let work = std::env::temp_dir().join(format!("stabia-agent-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("a.txt"), "hello from a").unwrap();
+    let rules = Arc::new(PermissionRulesStore::in_memory());
+    rules.set_trust(&work, TrustState::Trusted).unwrap();
+    let policy = Arc::new(PermissionPolicy::new(&work, rules, EditMode::AlwaysAsk));
+    let mut tools = ToolRegistry::new(work.clone());
+    builtin_tools::register_builtins(&mut tools);
+    let provider = Arc::new(MockProvider::new(responses));
+    let asked = Arc::default();
+    let agent = Agent::new(
+        provider.clone(),
+        tools,
+        policy,
+        Arc::new(PermissionGate::new(Script(choice, Arc::clone(&asked)))),
+        Arc::new(Events::default()),
+        "system",
+    );
+    Run { work, provider, asked, agent }
+}
+
+async fn send(run: &mut Run) -> SendResult {
+    run.agent.send("go", CancellationToken::new()).await.unwrap()
+}
+
+fn tool_results(run: &Run) -> Vec<String> {
+    run.agent
+        .messages()
+        .iter()
+        .filter(|m| m.role == crate::llm::ChatRole::Tool)
+        .map(|m| m.content.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn runs_a_tool_and_returns_the_answer() {
+    let mut run = run(
+        PermissionChoice::Deny,
+        vec![calls(&[("file_read", json!({"file": "a.txt"}))]), says("done")],
+    );
+    let result = send(&mut run).await;
+    assert_eq!((result.text.as_str(), result.outcome), ("done", SendOutcome::Completed));
+    assert!(tool_results(&run)[0].contains("hello from a"));
+    assert!(run.asked.lock().unwrap().is_empty(), "a read in a trusted folder is silent");
+    assert_eq!(run.provider.calls().len(), 2);
+}
+
+#[tokio::test]
+async fn a_denied_write_does_not_happen() {
+    let mut run = run(
+        PermissionChoice::Deny,
+        vec![calls(&[("file_write", json!({"file": "a.txt", "content": "changed"}))]), says("ok")],
+    );
+    send(&mut run).await;
+    assert_eq!(std::fs::read_to_string(run.work.join("a.txt")).unwrap(), "hello from a");
+    assert_eq!(run.asked.lock().unwrap().len(), 1);
+    assert!(tool_results(&run)[0].contains("permission denied by the user"));
+}
+
+#[tokio::test]
+async fn an_approved_write_happens_also_outside_the_folder() {
+    let outside = std::env::temp_dir().join(format!("stabia-out-{}.txt", uuid::Uuid::new_v4()));
+    let mut run = run(
+        PermissionChoice::Once,
+        vec![
+            calls(&[("file_write", json!({"file": outside.display().to_string(), "content": "x"}))]),
+            says("ok"),
+        ],
+    );
+    send(&mut run).await;
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "x", "{:?}", tool_results(&run));
+    std::fs::remove_file(outside).unwrap();
+}
+
+#[tokio::test]
+async fn an_approved_command_goes_through_the_shell() {
+    let mut run = run(
+        PermissionChoice::Once,
+        vec![calls(&[("shell_execute", json!({"command": "echo one && echo two"}))]), says("ok")],
+    );
+    send(&mut run).await;
+    let output = &tool_results(&run)[0];
+    assert!(output.contains("one") && output.contains("two") && !output.contains("&&"), "{output}");
+}
+
+#[tokio::test]
+async fn repeating_the_same_call_ends_the_run() {
+    let read = || calls(&[("file_read", json!({"file": "a.txt"}))]);
+    let mut run = run(PermissionChoice::Deny, (0..6).map(|_| read()).collect());
+    assert_eq!(send(&mut run).await.outcome, SendOutcome::Stuck);
+}
+
+#[tokio::test]
+async fn the_turn_limit_asks_for_a_summary() {
+    let mut run = run(
+        PermissionChoice::Deny,
+        vec![calls(&[("file_read", json!({"file": "a.txt"}))]), says("summary")],
+    );
+    run.agent = run.agent.with_max_turns(1);
+    let result = send(&mut run).await;
+    assert_eq!((result.text.as_str(), result.outcome), ("summary", SendOutcome::Capped));
+}
+
+#[tokio::test]
+async fn unknown_tools_and_cut_replies_are_handled() {
+    let cut = LlmResponse {
+        text: "half ".into(),
+        stop_reason: StopReason::MaxTokens,
+        ..Default::default()
+    };
+    let mut run = run(
+        PermissionChoice::Deny,
+        vec![calls(&[("nope", json!({}))]), cut, says("and half")],
+    );
+    let result = send(&mut run).await;
+    assert_eq!(result.text, "half and half");
+    assert!(tool_results(&run)[0].contains("unknown tool"));
+    assert!(run.asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_task_list_needs_no_permission_and_compaction_keeps_a_summary() {
+    let tasks = serde_json::json!({"tasks": [{"content": "read", "status": "completed"}, {"content": "fix", "status": "pending"}]});
+    let mut run = run(
+        PermissionChoice::Deny,
+        vec![calls(&[("todo_write", tasks)]), says("done"), says("we fixed a.txt")],
+    );
+    send(&mut run).await;
+    assert_eq!(tool_results(&run), ["task list saved: 1 of 2 completed"]);
+    assert!(run.asked.lock().unwrap().is_empty());
+
+    run.agent.compact(CancellationToken::new()).await.unwrap();
+    let kept = run.agent.messages();
+    assert_eq!(kept.len(), 3);
+    assert!(kept[1].content.contains("we fixed a.txt"));
+}

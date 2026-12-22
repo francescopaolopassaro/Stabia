@@ -12,6 +12,24 @@ use crate::llm::http::{self, RetryPolicy, SseReader};
 use crate::llm::models::*;
 use crate::llm::traits::{LlmProvider, LlmStream, ProviderError};
 
+type HeaderReader = dyn Fn(&reqwest::header::HeaderMap) + Send + Sync;
+
+/// Called with the headers of every successful response.
+#[derive(Clone)]
+pub struct ResponseHook(std::sync::Arc<HeaderReader>);
+
+impl ResponseHook {
+    pub fn new(read: impl Fn(&reqwest::header::HeaderMap) + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(read))
+    }
+}
+
+impl std::fmt::Debug for ResponseHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ResponseHook")
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct OpenAiOptions {
     pub provider_id: String,
@@ -28,6 +46,7 @@ pub struct OpenAiOptions {
     /// Send a placeholder instead of each image, for models that cannot see.
     pub images_as_text: bool,
     pub retry: RetryPolicy,
+    pub on_response: Option<ResponseHook>,
 }
 
 pub struct OpenAiCompatibleProvider {
@@ -283,6 +302,9 @@ impl LlmProvider for OpenAiCompatibleProvider {
             self.authorized(self.client.post(&url)).json(&body)
         })
         .await?;
+        if let Some(hook) = &self.options.on_response {
+            (hook.0)(response.headers());
+        }
         Ok(http::spawn_stream(cancel, move |out| async move {
             let mut reader = SseReader::new(response);
             let mut acc = Accumulator::default();

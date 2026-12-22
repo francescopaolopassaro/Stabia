@@ -84,7 +84,16 @@ impl ToolRegistry {
         tool_name: &str,
         args: &serde_json::Value,
     ) -> Result<ExecutedJob> {
-        let job_id = uuid::Uuid::new_v4().to_string();
+        self.run_approved(tool_name, args, Vec::new()).await
+    }
+
+    /// Like `run`, also opening the paths the permission gate approved for this call.
+    pub async fn run_approved(
+        &self,
+        tool_name: &str,
+        args: &serde_json::Value,
+        approved: Vec<PathBuf>,
+    ) -> Result<ExecutedJob> {
 
         // Check if the tool exists before attempting execution.
         let tool = self.tools.get(tool_name)
@@ -92,7 +101,7 @@ impl ToolRegistry {
 
         // Create a context inheriting the default work dir.
         let ctx = ExecContext::new(self.default_work_dir.clone());
-        ctx.set_allowed_paths(self.allowed_paths.clone());
+        ctx.set_allowed_paths(self.allowed_paths.iter().cloned().chain(approved).collect());
 
         // Attempt tool execution and wrap in job record.
         match tool.execute(args, &ctx).await {

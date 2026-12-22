@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "version": "2026.11.28.2",
+  "updated": "2026-11-28",
+  "files": {
+    "providers.json": {
+      "sha256": "f21ccf3513a08ecb9986ae7ef75dd6edc6c3d03a93d53cb13caaa18af6df72c4"
+    },
+    "models.json": {
+      "sha256": "411a59f5bde33a0d5574c3c919da9f21c6ec34c1a422ecc1367b5c33ac022455"
+    }
+  },
+  "counts": {
+    "providers": 98,
+    "models": 375
+  }
+}

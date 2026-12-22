@@ -18,6 +18,7 @@ futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 base64 = "0.22"
+sha2.workspace = true
 
 # Storage (cross-platform SQLite)
 rusqlite.workspace = true
@@ -75,3 +76,6 @@ azure_identity = { workspace = true, optional = true }
 [features]
 default = []
 azure-auth = ["dep:azure_core", "dep:azure_identity"]
+
+[target.'cfg(not(windows))'.dependencies]
+chacha20poly1305 = "0.10"
