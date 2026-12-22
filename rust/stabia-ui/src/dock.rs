@@ -117,6 +117,17 @@ pub(crate) struct Stats {
     pub tasks: Vec<(String, String)>,
 }
 
+impl Stats {
+    /// Each file changed, and how many times.
+    pub fn changed(&self) -> &[(String, usize)] {
+        &self.changed
+    }
+
+    pub fn window(&self) -> u64 {
+        self.window
+    }
+}
+
 /// What is read now and then for the docks, not at every frame.
 #[derive(Default)]
 pub(crate) struct Readings {
@@ -395,6 +406,9 @@ fn privacy(page: &mut Page, app: &App) {
     let config = app.shield.config();
     page.head("PrivacyGuard · Shift+F8");
     page.switch("hide from the model", config.enabled, Action::Privacy);
+    if !config.enabled {
+        page.note("Off: everything is sent as it is.");
+    }
     page.pair("hidden", format!("{} values", app.shield.hidden()), YELLOW);
     let kinds: Vec<(String, u64)> = app.shield.categories().into_iter().map(|(k, v)| (k, v as u64)).collect();
     page.bars(&kinds);
@@ -418,6 +432,10 @@ fn compress(page: &mut Page, app: &App) {
     page.head("Compression · Shift+F9");
     page.switch("shorten tool output", config.enabled, Action::Compression);
     page.switch("short answers", config.terse, Action::Terse);
+    if !config.enabled {
+        page.note("Off: output is sent whole, answers");
+        page.note("as usual; settings below wait.");
+    }
     let code = match config.code {
         CodeMode::Off => "as written",
         CodeMode::Comments => "without comments",

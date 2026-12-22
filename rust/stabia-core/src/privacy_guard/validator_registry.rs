@@ -148,19 +148,24 @@ pub mod V {
     // ════════════════════════════════════════════════════════════════
 
     pub fn validate_nir_fr(nir: &str) -> bool {
-        let clean = nir.replace(" ", "");
-        if clean.len() != 15 || !clean.chars().all(|c| c.is_ascii_digit()) {
+        let clean = nir.replace(' ', "").to_ascii_uppercase();
+        if clean.len() != 15 || !clean.is_ascii() {
             return false;
         }
-        let first13: u64 = match clean[..13].parse() {
-            Ok(v) => v,
-            Err(_) => return false,
+        // Corsica: the departments 2A and 2B count as 19 and 18 in the key.
+        let department = match &clean[5..7] {
+            "2A" => "19",
+            "2B" => "18",
+            other => other,
         };
-        let check: u64 = match clean[13..].parse() {
-            Ok(v) => v,
-            Err(_) => return false,
-        };
-        (97 - (first13 % 97)) == check
+        let clean = format!("{}{department}{}", &clean[..5], &clean[7..]);
+        if !clean.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        match (clean[..13].parse::<u64>(), clean[13..].parse::<u64>()) {
+            (Ok(number), Ok(check)) => 97 - number % 97 == check,
+            _ => false,
+        }
     }
 
     // ════════════════════════════════════════════════════════════════
@@ -236,17 +241,12 @@ pub mod V {
     // ════════════════════════════════════════════════════════════════
 
     pub fn validate_hetu_fi(s: &str) -> bool {
-        if s.len() != 11 {
+        let s = s.to_ascii_uppercase();
+        if s.len() != 11 || !s.is_ascii() || !"+-ABCDEFUVWXY".contains(&s[6..7]) {
             return false;
         }
-        let sep = s.chars().nth(6).unwrap_or(' ');
-        if !"+-ABCDEF".contains(sep) {
+        let Ok(n) = format!("{}{}", &s[..6], &s[7..10]).parse::<u32>() else {
             return false;
-        }
-        let num_part: String = s[..6].chars().chain(s[7..10].chars()).collect();
-        let n: u32 = match num_part.parse() {
-            Ok(v) => v,
-            Err(_) => return false,
         };
         const CHECK: &[u8] = b"0123456789ABCDEFHJKLMNPRSTUVWXY";
         CHECK[(n % 31) as usize] == s.as_bytes()[10]
@@ -257,14 +257,11 @@ pub mod V {
     // ════════════════════════════════════════════════════════════════
 
     pub fn validate_cpr_dk(s: &str) -> bool {
-        let clean: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
-        if clean.len() != 10 {
-            return false;
-        }
-        let w = [4, 3, 2, 7, 6, 5, 4, 3, 2, 1];
-        let digits: Vec<i32> = clean.chars().map(|c| (c as u8 - b'0') as i32).collect();
-        let sum: i32 = digits.iter().zip(w.iter()).map(|(d, w)| d * w).sum();
-        sum % 11 == 0
+        // Numbers issued since 2007 need not satisfy modulus 11: only the birth date can be checked.
+        let clean = s.replace(['-', '+'], "");
+        clean.len() == 10
+            && clean.bytes().all(|b| b.is_ascii_digit())
+            && is_date(two(&clean, 4), two(&clean, 2), two(&clean, 0))
     }
 
     // ════════════════════════════════════════════════════════════════
@@ -293,11 +290,13 @@ pub mod V {
             return false;
         }
         let mut sum: u32 = bytes[..7].iter().zip([8, 7, 6, 5, 4, 3, 2]).map(|(d, w)| u32::from(d - b'0') * w).sum();
-        // The second letter of the newer numbers weighs nine; W stands for nothing.
-        if let Some(&second @ b'A'..=b'V') = bytes.get(8) {
-            sum += u32::from(second - b'A' + 1) * 9;
+        // Since 2013 the second letter (A, B, H) weighs nine; the older W, T and X do not count.
+        match bytes.get(8) {
+            None | Some(b'W' | b'T' | b'X') => {}
+            Some(&second @ (b'A' | b'B' | b'H')) => sum += u32::from(second - b'A' + 1) * 9,
+            Some(_) => return false,
         }
-        bytes.get(7) == Some(&b"WABCDEFGHIJKLMNOPQRSTUV"[(sum % 23) as usize])
+        bytes[7] == b"WABCDEFGHIJKLMNOPQRSTUV"[(sum % 23) as usize]
     }
 
     // ════════════════════════════════════════════════════════════════
@@ -320,27 +319,17 @@ pub mod V {
     // ════════════════════════════════════════════════════════════════
 
     pub fn validate_rc_cz(s: &str) -> bool {
-        let clean = s.replace("/", "");
-        let len = clean.len();
-        if len != 9 && len != 10 {
+        let clean = s.replace('/', "");
+        if !(9..=10).contains(&clean.len()) || !clean.bytes().all(|b| b.is_ascii_digit()) {
             return false;
         }
-        if !clean.chars().all(|c| c.is_ascii_digit()) {
+        // Women add 50 to the month; since 2004 a further 20 may be added when a day runs out of numbers.
+        if !is_date(two(&clean, 0), two(&clean, 2) % 50 % 20, two(&clean, 4)) {
             return false;
         }
-        if len == 10 {
-            let first9: u64 = match clean[..9].parse() {
-                Ok(v) => v,
-                Err(_) => return false,
-            };
-            let check = (first9 % 11) as i32;
-            if check == 10 {
-                return false;
-            }
-            check == clean.chars().nth(9).unwrap() as i32 - '0' as i32
-        } else {
-            true
-        }
+        // A remainder of 10 was written as 0.
+        clean.len() == 9
+            || clean[..9].parse::<u64>().is_ok_and(|first9| first9 % 11 % 10 == u64::from(clean.as_bytes()[9] - b'0'))
     }
 
     // ════════════════════════════════════════════════════════════════
@@ -438,15 +427,13 @@ pub mod V {
     // ════════════════════════════════════════════════════════════════
 
     pub fn validate_pk_lv(s: &str) -> bool {
-        let clean: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
-        if clean.len() != 11 {
+        let clean = s.replace('-', "");
+        if clean.len() != 11 || !clean.bytes().all(|b| b.is_ascii_digit()) {
             return false;
         }
-        let w = [1, 6, 3, 7, 9, 10, 5, 8, 4, 2];
-        let digits: Vec<i32> = clean.chars().map(|c| (c as u8 - b'0') as i32).collect();
-        let sum: i32 = digits[..10].iter().zip(w.iter()).map(|(d, w)| d * w).sum();
-        let ctrl = if 11 - sum % 11 == 10 { 0 } else { 11 - sum % 11 };
-        ctrl == digits[10]
+        let digits: Vec<u32> = clean.bytes().map(|b| u32::from(b - b'0')).collect();
+        let sum: u32 = digits[..10].iter().zip([1, 6, 3, 7, 9, 10, 5, 8, 4, 2]).map(|(d, w)| d * w).sum();
+        (1101 - sum) % 11 % 10 == digits[10]
     }
 
     // ════════════════════════════════════════════════════════════════
@@ -483,18 +470,14 @@ pub mod V {
     // ════════════════════════════════════════════════════════════════
 
     pub fn validate_nn_be(s: &str) -> bool {
-        if s.len() != 11 || !s.chars().all(|c| c.is_ascii_digit()) {
+        if s.len() != 11 || !s.bytes().all(|b| b.is_ascii_digit()) {
             return false;
         }
-        let first9: u64 = match s[..9].parse() {
-            Ok(v) => v,
-            Err(_) => return false,
+        let (Ok(first9), Ok(check)) = (s[..9].parse::<u64>(), s[9..].parse::<u64>()) else {
+            return false;
         };
-        let check: u64 = match s[9..].parse() {
-            Ok(v) => v,
-            Err(_) => return false,
-        };
-        (97 - (first9 % 97)) % 100 == check
+        // For people born since 2000 a 2 goes before the nine digits.
+        97 - first9 % 97 == check || 97 - (2_000_000_000 + first9) % 97 == check
     }
 
     // ════════════════════════════════════════════════════════════════
@@ -621,6 +604,22 @@ pub mod V {
         let sum: i32 = digits[..9].iter().zip(w.iter()).map(|(d, w)| d * w).sum();
         let control = ((sum % 11) + 11) % 11 % 10;
         control == digits[9]
+    }
+
+    /// The two digits of `digits` starting at `at`.
+    fn two(digits: &str, at: usize) -> u32 {
+        digits[at..at + 2].parse().unwrap_or(0)
+    }
+
+    /// Whether a two-digit year, month and day can be a date (in either century).
+    fn is_date(year: u32, month: u32, day: u32) -> bool {
+        let days = match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 => 28 + u32::from(year % 4 == 0),
+            _ => 0,
+        };
+        (1..=days).contains(&day)
     }
 }
 

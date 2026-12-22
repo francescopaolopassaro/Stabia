@@ -311,3 +311,120 @@ fn no_text_makes_the_checks_fail() {
         }
     }
 }
+
+#[test]
+fn switched_off_nothing_is_touched() {
+    let shield = shield();
+    let text = "mario.rossi@example.com, P.IVA 12345678903";
+    assert_ne!(shield.mask(text), text);
+    shield.change(|c| c.enabled = false).unwrap();
+    assert_eq!(shield.mask(text), text);
+
+    let squeezer = Squeezer::new(CompressionConfig::default());
+    let output = "warning: unused variable\n".repeat(400);
+    let args = serde_json::json!({ "command": "cargo build" });
+    squeezer.change(|c| c.enabled = true).unwrap();
+    assert!(squeezer.squeeze("shell_execute", &args, output.clone()).len() < output.len());
+    squeezer.change(|c| c.enabled = false).unwrap();
+    assert_eq!(squeezer.squeeze("shell_execute", &args, output.clone()), output);
+}
+
+#[test]
+fn check_digits_follow_the_national_specifications() {
+    use stabia_core::privacy_guard::validator_registry::ValidatorRegistry;
+    let valid = "STEUER_ID_DE 86095742719|STEUER_ID_DE 36574261809|OIB_HR 69435151530|OIB_HR 33392005961|\
+        PPSN_IE 1234567T|PPSN_IE 6433435F|PPSN_IE 6433435FT|PPSN_IE 6433435OA|PERSONNUMMER_SE 811228-9874|\
+        PERSONNUMMER_SE 811228+9874|PERSONNUMMER_SE 19811228-9874|HETU_FI 131052-308T|HETU_FI 131052Y308T|\
+        PK_LV 161175-19997|PK_LV 32123456785|NN_BE 85073003328|NN_BE 00012300124|RC_CZ 710319/2745|\
+        RC_CZ 052115/1235|RC_CZ 780110/0000|CPR_DK 211062-5629|CPR_DK 211062-5628|NIR_FR 184122A12345697|\
+        NIR_FR 1 84 12 2B 123 456 27";
+    let wrong = "STEUER_ID_DE 86095742718|OIB_HR 69435151531|PPSN_IE 1234567U|PPSN_IE 6433435VA|\
+        PERSONNUMMER_SE 811228-9875|HETU_FI 131052-308U|PK_LV 161175-19998|NN_BE 85073003329|\
+        RC_CZ 710319/2746|RC_CZ 711319/2745|CPR_DK 310262-5629|NIR_FR 184122A12345696";
+    let mut failed = Vec::new();
+    for (list, expected) in [(valid, true), (wrong, false)] {
+        for entry in list.split('|') {
+            let (name, value) = entry.trim().split_once(' ').unwrap();
+            if ValidatorRegistry::try_get(name).expect(name)(value) != expected {
+                failed.push(format!("{name} {value} should be {expected}"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[test]
+fn the_forms_missed_before_are_masked() {
+    let shield = shield();
+    for (sentence, value) in [
+        ("personnummer 811228-9874", "811228-9874"),
+        ("henkilötunnus 131052Y308T", "131052Y308T"),
+        ("sécurité sociale 1 84 12 2A 123 456 97", "1 84 12 2A 123 456 97"),
+        ("cpr 211062-5628", "211062-5628"),
+    ] {
+        assert!(!shield.mask(sentence).contains(value), "left in clear: {sentence}");
+    }
+}
+
+/// Numbers that only look like somebody's: ids, measures, timestamps, codes.
+const LOOK_ALIKE_NUMBERS: &[&str] = &[
+    "order id 12345678903",
+    "user id: 85073003328",
+    "\"id\": 36574261809,",
+    "commit id 1234567890",
+    "pid 4242 exited, ppid 1111111118",
+    "build id 2110625628",
+    "request id 211062-5628",
+    "id record 69435151530",
+    "row 86095742719 of 90000000000",
+    "timestamp 1703251234567",
+    "unix time 1703251234",
+    "file size 12345678903 bytes",
+    "total: 4532015112830366 ns",
+    "elapsed 4111111111111111 cycles",
+    "hash 9f86d081884c7d659a2feaa0c55ad015",
+    "version 10.0.19045.3803",
+    "port 5432, pid 100200300",
+    "nn layer 85073003328 parameters",
+    "pk violation on key 16117519997",
+    "error code 0x80070005 at line 1844",
+    "ISBN 978-3-16-148410-0",
+    "let x: u64 = 18446744073709551615;",
+    "const MAX = 2147483647;",
+    "size_t n = 123456789012345;",
+    "chmod 0755 and umask 0022",
+    "primary key 32123456785",
+    "invoice 2024/000123 total 1.234,56",
+    "sku 1234567T in stock",
+    "ticket 1234567T closed",
+    "score 0.123456789012 after 100000 steps",
+    "range 1000000-2000000",
+];
+
+#[test]
+fn ordinary_numbers_are_not_taken_for_personal_data() {
+    let shield = shield();
+    let masked: Vec<String> = LOOK_ALIKE_NUMBERS
+        .iter()
+        .filter(|line| shield.mask(line) != **line)
+        .map(|line| format!("{line} -> {}", shield.mask(line)))
+        .collect();
+    assert!(masked.is_empty(), "{masked:#?}");
+}
+
+#[test]
+fn real_data_is_still_caught_when_numbers_are_judged_strictly() {
+    let shield = shield();
+    for (sentence, value) in [
+        ("order paid with card 4111 1111 1111 1111", "4111 1111 1111 1111"),
+        ("ordine 4111 1111 1111 1111", "4111 1111 1111 1111"),
+        ("codice fiscale RSSMRA85T10A562S", "RSSMRA85T10A562S"),
+        ("PPSN 1234567T", "1234567T"),
+        ("numéro national 85073003328", "85073003328"),
+        ("Steuer-ID: 86095742719", "86095742719"),
+        ("mi chiami al +39 333 1234567", "+39 333 1234567"),
+        ("carta di credito 4532015112830366", "4532015112830366"),
+    ] {
+        assert!(!shield.mask(sentence).contains(value), "left in clear: {sentence}");
+    }
+}

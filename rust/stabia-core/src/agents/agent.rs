@@ -3,20 +3,21 @@
 //! `Agent.SendCoreAsync`.
 //!
 //! Compaction here is one summary of everything, and sub-agents are one level deep, run one at a
-//! time: both simpler than the C# ones. Not ported: steering, mail, background agents, and the
-//! retries for local models.
+//! time: both simpler than the C# ones. Not ported: mail, background agents, and the retries for
+//! local models.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use futures::StreamExt;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::extensions::{mcp_tools, Hooks, Host};
+use super::memory::Memory;
 use crate::compressor::squeeze::Squeezer;
 use crate::jobs::builtin_tools::register_builtins;
 use crate::jobs::{ToolRegistry, ToolStatus};
@@ -40,6 +41,7 @@ const TODO: &str = "todo_write";
 const ASK: &str = "ask_user";
 const LEAVE_PLAN: &str = "exit_plan_mode";
 const TASK: &str = "task";
+const MEMORY: &str = "memory";
 const SUB_AGENT_TURNS: usize = 30;
 
 const COMPACT_PROMPT: &str = "Summarise this conversation so that the work can go on from the summary alone. \
@@ -88,6 +90,9 @@ pub struct SendResult {
     pub outcome: SendOutcome,
 }
 
+/// What the user typed while a turn was running, waiting to be read by the model.
+pub type Inbox = Arc<Mutex<Vec<String>>>;
+
 pub struct Agent {
     provider: Arc<dyn LlmProvider>,
     tools: ToolRegistry,
@@ -107,6 +112,8 @@ pub struct Agent {
     mcp: Option<PathBuf>,
     /// Sub-agents do not start further ones.
     delegates: bool,
+    inbox: Inbox,
+    memory: Option<Memory>,
 }
 
 /// A sub-agent's work is shown, its words are not: they go back to the one that asked.
@@ -186,7 +193,29 @@ impl Agent {
             squeezer: None,
             mcp: None,
             delegates: true,
+            inbox: Inbox::default(),
+            memory: None,
         }
+    }
+
+    /// Where messages for a running turn are left.
+    pub fn with_inbox(mut self, inbox: Inbox) -> Self {
+        self.inbox = inbox;
+        self
+    }
+
+    /// Gives the agent its notes.
+    pub fn with_memory(mut self, memory: Memory) -> Self {
+        self.memory = Some(memory);
+        self
+    }
+
+    /// Puts what arrived meanwhile into the conversation. Says whether there was anything.
+    fn take_inbox(&mut self) -> bool {
+        let arrived = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
+        let any = !arrived.is_empty();
+        self.messages.extend(arrived.into_iter().map(ChatMessage::user));
+        any
     }
 
     /// Lets the agent ask questions and present its plans.
@@ -310,6 +339,22 @@ impl Agent {
             .collect();
         // A stable order keeps the provider's prompt cache usable.
         definitions.push(todo_definition());
+        if self.memory.is_some() {
+            definitions.push(own_definition(
+                MEMORY,
+                "Notes that outlive this conversation. list and read them; write one (scope system = about the \
+                 user, project = about this project) when you learn a preference, a correction or a fact the code \
+                 does not say; delete one that turned out wrong. Never keep secrets.",
+                serde_json::json!({
+                    "action": {"type": "string", "enum": ["list", "read", "write", "delete"]},
+                    "name": {"type": "string", "description": "kebab-case"},
+                    "scope": {"type": "string", "enum": ["system", "project"]},
+                    "description": {"type": "string"},
+                    "content": {"type": "string"}
+                }),
+                &["action"],
+            ));
+        }
         if self.delegates {
             definitions.push(own_definition(
                 TASK,
@@ -409,6 +454,11 @@ impl Agent {
                 } else {
                     SendOutcome::Completed
                 };
+                // The user said more while the answer was being written: go on with it.
+                if self.delegates && self.take_inbox() {
+                    captured = String::new();
+                    continue;
+                }
                 if self.delegates {
                     self.hooks.stop(self.policy.root()).await;
                 }
@@ -457,6 +507,9 @@ impl Agent {
                 ));
             }
             self.messages.append(&mut nudges);
+            if self.delegates {
+                self.take_inbox();
+            }
             if let Some(name) = stuck {
                 self.sink.event(AgentEvent::Notice(format!(
                     "stopped: {name} kept being called with the same arguments and result"
@@ -567,6 +620,10 @@ impl Agent {
             self.sink.event(AgentEvent::Tasks(tasks));
             return (true, answer);
         }
+        if let (MEMORY, Some(memory)) = (call.name.as_str(), &self.memory) {
+            // Its own folder of notes, by names that cannot leave it.
+            return memory.call(&call.arguments, !self.delegates);
+        }
         if let (ASK | LEAVE_PLAN, Some(host)) = (call.name.as_str(), &self.host) {
             return self.consult(host.as_ref(), call).await;
         }
@@ -656,6 +713,7 @@ impl Agent {
             .with_max_turns(SUB_AGENT_TURNS)
             .with_hooks(self.hooks.clone());
             child.delegates = false;
+            child.memory = self.memory.clone();
             child.squeezer = self.squeezer.clone();
             child.send(prompt, CancellationToken::new()).await.map(|r| r.text)
         })

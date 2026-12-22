@@ -9,6 +9,7 @@ use stabia_core::permissions::{EditMode, TrustState};
 
 use crate::app::{Action, Entry, provider_for, App, Mode, Msg};
 use crate::dock::Tab;
+use crate::extra;
 use crate::settings::{self, Provider, Settings};
 
 /// The menu shown while typing a command.
@@ -30,6 +31,33 @@ pub const MENU: &[(&str, &str)] = &[
     ("/skills", "what skills there are"),
     ("/update", "install the latest version"),
     ("/wasp", "see the entrance again"),
+    ("/memory", "the notes kept across sessions"),
+    ("/context", "what fills the context"),
+    ("/status", "folder, model, mode, branch"),
+    ("/diff", "what changed in the working tree"),
+    ("/permissions", "what is allowed here"),
+    ("/files", "the files changed in this session"),
+    ("/copy", "copy the last answer"),
+    ("/rename", "name this session"),
+    ("/commands", "your commands and the built-in requests"),
+    ("/init", "write the project's instructions"),
+    ("/review", "review the changes for bugs"),
+    ("/security-review", "review the changes for security"),
+    ("/pr-comments", "address a pull request's comments"),
+    ("/autofix-pr", "fix a pull request's failing checks"),
+    ("/commit-push-pr", "commit, push, open a pull request"),
+    ("/summary", "a short summary of the conversation"),
+    ("/recap", "where we are and what comes next"),
+    ("/insights", "a report on the project"),
+    ("/bughunter", "hunt for real bugs"),
+    ("/goal", "work until a goal is met"),
+    ("/focus", "stay on one subject"),
+    ("/dataviz", "turn data into a chart"),
+    ("/checkup", "build, tests, git, dependencies"),
+    ("/init-verifiers", "skills that check the work"),
+    ("/less-permission-prompts", "propose rules to be asked less"),
+    ("/auto-mode-setup", "choose a permission mode"),
+    ("/version", "which Stabia this is"),
     ("/quit", "leave"),
 ];
 
@@ -50,11 +78,18 @@ Commands
   /compact                  summarise the conversation to free room
   /resume [N]               this folder's saved conversations
   /tab [PROVIDER [MODEL]] | /tab close
+  /memory [open|forget N]   the notes kept across sessions
+  /context · /status        what fills the context; folder, model, branch
+  /diff [--staged] [PATH]   what changed
+  /permissions · /files     what is allowed; the files changed
+  /copy · /rename NAME      copy the last answer; name the session
+  /commands                 your commands (NAME.md) and the built-in requests:
+                            /init /review /security-review /commit-push-pr /goal …
   /update                   install the latest version
   /wasp                     see the entrance again
   /quit
 Keys
-  Enter send · Alt+Enter new line · Up/Down history · PageUp/PageDown scroll
+  Enter send (while it works: the message is read at the next step) · Alt+Enter new line · Up/Down history · PageUp/PageDown scroll
   Shift+Tab next mode · Esc stop the turn · Ctrl+C twice to quit
   F1 help · F2 next dock (Shift+F2 back) · F3 agent · F4 permissions · F5 hide the panel
   F6 next tab · F7 tasks · F8 models · F9 new tab · F10 mode · F12 export
@@ -174,6 +209,17 @@ pub(crate) fn run(app: &mut App, line: &str) {
                 let _ = tx.send(message);
             });
         }
+        "/memory" => extra::memory(app, &rest),
+        "/context" => extra::context(app),
+        "/status" => extra::status(app),
+        "/diff" => extra::diff(app, &rest),
+        "/permissions" => extra::permissions(app),
+        "/files" => extra::files(app),
+        "/copy" => extra::copy(app),
+        "/rename" => extra::rename(app, line[command.len()..].trim()),
+        "/commands" => extra::list_custom(app),
+        "/version" | "/about" => app.info(format!("Stabia {}", env!("CARGO_PKG_VERSION"))),
+        _ if extra::prompt_command(app, &command, line[command.len()..].trim()) => {}
         _ => app.error(format!("Unknown command {command}: /help lists them.")),
     }
 }

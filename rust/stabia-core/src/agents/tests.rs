@@ -244,3 +244,43 @@ async fn questions_reach_the_user_and_an_approved_plan_leaves_plan_mode() {
     send(&mut run).await;
     assert_eq!(run.agent.policy().edits(), EditMode::AcceptEdits);
 }
+
+#[tokio::test]
+async fn what_the_user_adds_during_a_turn_is_read_before_it_ends() {
+    let mut run = run(PermissionChoice::Once, vec![says("first answer"), says("and the addition")]);
+    let inbox = Inbox::default();
+    inbox.lock().unwrap().push("also this".to_string());
+    run.agent = run.agent.with_inbox(Arc::clone(&inbox));
+    let result = send(&mut run).await;
+    assert_eq!(result.text, "and the addition");
+    let said: Vec<&str> = run.agent.messages().iter().map(|m| m.content.as_str()).collect();
+    assert!(said.ends_with(&["first answer", "also this", "and the addition"]), "{said:?}");
+    assert!(inbox.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn notes_are_kept_without_asking_and_never_hold_secrets_or_leave_their_folder() {
+    use super::memory::Memory;
+    let write = |name: &str, content: &str| {
+        serde_json::json!({"action": "write", "name": name, "scope": "project", "description": "a note", "content": content})
+    };
+    let mut run = run(
+        PermissionChoice::Deny,
+        vec![
+            calls(&[("memory", write("uses-tabs", "The project indents with tabs."))]),
+            calls(&[("memory", write("../escape", "x"))]),
+            calls(&[("memory", write("key", "OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz123456"))]),
+            says("done"),
+        ],
+    );
+    let memory = Memory::new(&run.work.join("home"), &run.work);
+    run.agent = run.agent.with_memory(memory.clone());
+    send(&mut run).await;
+    let results = tool_results(&run);
+    assert_eq!(results[0], "Saved 'uses-tabs'.");
+    assert!(results[1].contains("kebab-case"), "{results:?}");
+    assert!(results[2].contains("secrets"), "{results:?}");
+    assert!(run.asked.lock().unwrap().is_empty());
+    assert!(memory.index().contains("uses-tabs — a note"));
+    assert_eq!(memory.list().len(), 1);
+}

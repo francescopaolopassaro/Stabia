@@ -18,9 +18,6 @@ fn load_from_file_or_default() -> RulesDocument {
         .map(|dir| vec![
             format!("{}/assets/rules.pkl", dir),
             format!("{}/stabia-core/assets/rules.pkl", dir),
-            // Fallback legacy: try yaml as well for backwards-compat
-            format!("{}/assets/rules.yaml", dir),
-            format!("{}/stabia-core/assets/rules.yaml", dir),
         ])
         .unwrap_or_default();
 
@@ -39,7 +36,7 @@ fn load_from_file_or_default() -> RulesDocument {
     }
 }
 
-/// Load rules from a file path (.pkl or .yaml).
+/// Load rules from a file path (.pkl).
 pub fn load_from_file(file_path: &str) -> anyhow::Result<RulesDocument> {
     let path = Path::new(file_path);
     if !path.exists() {
@@ -53,8 +50,7 @@ pub fn load_from_file(file_path: &str) -> anyhow::Result<RulesDocument> {
     load_from_string(&content)
 }
 
-/// Load rules from a PKL (or YAML-compatible) string.
-/// The pkl parser accepts YAML-like syntax, so both formats work.
+/// Load rules from a PKL string.
 pub fn load_from_string(content: &str) -> anyhow::Result<RulesDocument> {
     let json_value = pkl::parse_pkl(content)
         .context("Failed to parse rules PKL")?;

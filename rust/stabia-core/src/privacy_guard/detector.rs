@@ -58,6 +58,8 @@ const NEGATIVE_WORDS: &[&str] = &[
     "artikelnummer", "seriennummer", "referenz", "auftrag", "los", "factura", "pedido", "artículo", "referencia",
     "número de serie", "lote", "fatura", "encomenda", "artigo", "número de série", "factuur", "bestelling",
     "artikelnr", "faktura", "zamówienie", "artykuł", "id", "uuid", "guid", "pzo", "timestamp", "epoch", "codice",
+    // What a developer's logs and code number.
+    "pid", "ppid", "commit", "request", "row", "isbn", "offset", "seed", "hash",
 ];
 
 /// Secrets a developer's files hold, which the library's rules do not name.
@@ -67,8 +69,6 @@ const DEVELOPER: &[(&str, &str)] = &[
         "API Key",
         r"\b(?:sk-[A-Za-z0-9_\-]{16,}|nvapi-[A-Za-z0-9_\-]{16,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{35}|xox[abp]-[A-Za-z0-9\-]{10,})",
     ),
-    // The library's expression has only the twelve-digit form.
-    ("Swedish Personal ID", r"\b\d{6}[-+]\d{4}\b"),
     ("Password/Secret", r#"(?i)(?:password|passwd|pwd|secret|token|api[_-]?key)\b["']?\s*[:=]\s*["']?(?P<value>[^\s"',;]{6,})"#),
     ("Password/Secret", r"(?i)\bbearer\s+(?P<value>[A-Za-z0-9._~+/\-]{16,})"),
 ];
@@ -106,12 +106,6 @@ static LIBRARY: LazyLock<Library> = LazyLock::new(|| {
         .expect("the embedded rules are valid");
     let lower = |words: Vec<String>| words.iter().map(|w| w.to_lowercase()).collect::<Vec<_>>();
     let mut rules: Vec<Rule> = DEVELOPER.iter().map(|(c, p)| Rule::custom(c, p).expect("a valid expression")).collect();
-    // The extra shape is checked like the library's own.
-    if let Some(swedish) = rules.iter_mut().find(|r| r.category == "Swedish Personal ID") {
-        swedish.validator = "PERSONNUMMER_SE".into();
-        swedish.requires_context = true;
-        swedish.context = vec!["personnummer".into(), "folkbokföring".into()];
-    }
     rules.extend(document.countries.into_iter().flat_map(|c| c.rules).map(|e| Rule {
         // The library matches without regard to case.
         pattern: Regex::new(&format!("(?i){}", e.pattern)).expect("the embedded expressions are valid"),
@@ -250,6 +244,23 @@ fn is_code(text: &str, start: usize, end: usize) -> bool {
     path || prose || word.contains(&value.to_ascii_lowercase().as_str())
 }
 
+/// Digits run together, with at most two letters. A number written in its printed form (grouped by
+/// spaces, or with a "+") shows what it is and is left to the rules.
+fn is_bare_number(value: &str) -> bool {
+    value.starts_with(|c: char| c.is_ascii_digit())
+        && value.chars().all(|c| c.is_alphanumeric() || "-./".contains(c))
+        && value.chars().filter(|c| c.is_alphabetic()).count() <= 2
+}
+
+/// A label just before the number says it is something else, and no keyword of the rule is nearer.
+fn labelled_as_something_else(rule: &Rule, text: &str, start: usize, end: usize) -> bool {
+    let (left, right) = around(text, start, end, NEGATIVE);
+    // "CN-ID: 1101..." or "codice 1234567T" name exactly what a national number is: they do not count here.
+    let global = LIBRARY.negative.iter().filter(|w| !matches!(w.as_str(), "id" | "codice" | "cod"));
+    let against = nearest(&left, &right, global.chain(&rule.negative));
+    against.0 < nearest(&left, &right, rule.context.iter()).0
+}
+
 /// The part of a match to hide, or nothing when it is not what the rule is for.
 fn confirm(rule: &Rule, text: &str, mut start: usize, end: usize) -> Option<(usize, usize)> {
     if rule.category == "Password/Secret" {
@@ -282,6 +293,19 @@ fn confirm(rule: &Rule, text: &str, mut start: usize, end: usize) -> Option<(usi
     }
     if rule.category == "Social / Messenger Handle" && value.starts_with('@') && !has_context(rule, text, start, end) {
         return None;
+    }
+    if is_bare_number(value) {
+        static UNIT: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"^\s?(?:%|(?:ns|µs|ms|sec|bytes?|[KMGT]i?B|cycles|steps|tokens|rows|px|[kMG]Hz)\b)").expect("valid")
+        });
+        // "4532015112830366 ns" is a measure, whatever its check digit says.
+        if UNIT.is_match(&text[end..]) {
+            return None;
+        }
+        // "ticket 1234567T": a checksum passing by chance does not outweigh what the text calls it.
+        if !rule.requires_context && labelled_as_something_else(rule, text, start, end) {
+            return None;
+        }
     }
     if rule.requires_context {
         // A number written with its "+" is a telephone number by its form.

@@ -17,7 +17,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use stabia_core::agents::extensions::{find_skills, Hooks, Host, SkillTool};
-use stabia_core::agents::{Agent, AgentEvent, AgentSink, SendOutcome, SendResult};
+use stabia_core::agents::memory::Memory;
+use stabia_core::agents::{Agent, AgentEvent, AgentSink, SendOutcome, SendResult, Inbox};
 use stabia_core::compressor::squeeze::{CodeMode, Squeezer, TERSE};
 use stabia_core::privacy_guard::shield::{Shield, Shielded};
 use stabia_core::free_router::FreeRouter;
@@ -271,6 +272,8 @@ pub(crate) struct Chat {
     /// Under which id it is saved.
     pub session: Option<String>,
     pub title: String,
+    /// Typed while a turn ran, not yet read by the model.
+    pub inbox: Inbox,
 }
 
 /// The argument that says what a tool call is about.
@@ -507,6 +510,11 @@ pub(crate) fn system_prompt(root: &std::path::Path, trusted: bool) -> String {
         std::env::consts::OS,
         shell.file_stem().and_then(|s| s.to_str()).unwrap_or("sh"),
     );
+    // What was learned in earlier sessions.
+    let index = Memory::new(&settings::home(), root).index();
+    if !index.is_empty() {
+        prompt.push_str(&format!("\n\n# Notes from earlier sessions (read one with the memory tool)\n{index}"));
+    }
     // A project's own instructions, only from a folder the user trusts.
     if trusted {
         for name in ["STABIA.md", "AGENTS.md", "CLAUDE.md"] {
@@ -553,6 +561,7 @@ impl App {
             prompt.push_str("\n\n");
             prompt.push_str(TERSE);
         }
+        let inbox = Inbox::default();
         let mut agent = Agent::new(
             provider,
             tools,
@@ -564,7 +573,9 @@ impl App {
         .with_context_window(window)
         .with_host(Arc::new(Asker(id, self.tx.clone())))
         .with_hooks(hooks.unwrap_or_default())
-        .with_squeezer(Arc::clone(&self.squeezer));
+        .with_squeezer(Arc::clone(&self.squeezer))
+        .with_inbox(Arc::clone(&inbox))
+        .with_memory(Memory::new(&home, &self.root));
         if !cfg!(test) {
             agent = agent.with_mcp(home.join("mcp.json"));
         }
@@ -586,6 +597,7 @@ impl App {
             stats,
             session: None,
             title: String::new(),
+            inbox,
         }
     }
 
@@ -637,13 +649,33 @@ impl App {
     }
 
     fn send(&mut self, prompt: String) {
+        let shown = prompt.clone();
+        self.ask_agent(prompt, shown);
+    }
+
+    /// Starts a turn with `prompt`, showing `shown` as what the user said. While one is running
+    /// the text waits for its next step.
+    pub fn ask_agent(&mut self, prompt: String, shown: String) {
+        if self.cancel.is_some() {
+            self.inbox.lock().unwrap_or_else(|e| e.into_inner()).push(prompt);
+            self.push(Entry::User(shown));
+            self.scroll = 0;
+            return;
+        }
+        if self.agent.is_none() {
+            return;
+        }
+        if self.title.is_empty() {
+            self.title = shown.lines().next().unwrap_or_default().chars().take(60).collect();
+        }
+        self.push(Entry::User(shown));
+        self.run_turn(prompt);
+    }
+
+    fn run_turn(&mut self, prompt: String) {
         let Some(mut agent) = self.agent.take() else {
             return;
         };
-        if self.title.is_empty() {
-            self.title = prompt.lines().next().unwrap_or_default().chars().take(60).collect();
-        }
-        self.push(Entry::User(prompt.clone()));
         let cancel = CancellationToken::new();
         self.cancel = Some(cancel.clone());
         self.scroll = 0;
@@ -671,6 +703,14 @@ impl App {
                 .map(|()| SendResult { text: String::new(), outcome: SendOutcome::Completed });
             let _ = tx.send(Msg::Done(id, agent, result));
         });
+    }
+
+    pub fn memory(&self) -> Memory {
+        Memory::new(&settings::home(), &self.root)
+    }
+
+    pub fn save_front(&mut self) {
+        self.save(self.active);
     }
 
     fn save(&mut self, at: usize) {
@@ -729,6 +769,9 @@ impl App {
                 let chat = &mut self.chats[at];
                 chat.agent = Some(agent);
                 chat.cancel = None;
+                // What came too late for the turn is sent after it, or given back.
+                let left = std::mem::take(&mut *chat.inbox.lock().unwrap_or_else(|e| e.into_inner()));
+                let ok = result.is_ok();
                 match result {
                     Ok(_) => {}
                     Err(ProviderError::Cancelled) => chat.push(Entry::Notice("stopped".into())),
@@ -740,6 +783,16 @@ impl App {
                 self.asks.retain(|a| a.chat != id);
                 self.questions.retain(|q| q.chat != id);
                 self.save(at);
+                if !left.is_empty() {
+                    let text = left.join("\n\n");
+                    if ok {
+                        let front = std::mem::replace(&mut self.active, at);
+                        self.run_turn(text);
+                        self.active = front;
+                    } else if self.active == at && self.input.text.is_empty() {
+                        self.input.insert(&text);
+                    }
+                }
             }
             Msg::Info(text) => self.info(text),
             Msg::Error(text) => self.error(text),
@@ -1042,7 +1095,7 @@ impl App {
         if text.starts_with('/') {
             self.input.take(!secret);
             commands::run(self, &text);
-        } else if !self.busy() {
+        } else if !self.working {
             self.input.take(true);
             self.send(text);
         }
@@ -1468,5 +1521,29 @@ mod tests {
             input.key(KeyEvent::new(code, KeyModifiers::NONE));
         }
         assert_eq!(input.text, "citè");
+    }
+
+    #[tokio::test]
+    async fn a_message_typed_during_a_turn_waits_in_the_inbox() {
+        let (mut app, _rx) = app();
+        app.intro = None;
+        app.cancel = Some(CancellationToken::new());
+        app.input.insert("also check the tests");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.input.text.is_empty());
+        assert_eq!(app.inbox.lock().unwrap().as_slice(), ["also check the tests"]);
+        commands::run(&mut app, "/recap");
+        assert!(app.inbox.lock().unwrap()[1].starts_with("Recap this conversation"));
+        assert!(matches!(app.entries.last(), Some(Entry::User(shown)) if shown == "/recap"));
+    }
+
+    #[tokio::test]
+    async fn the_looking_commands_answer() {
+        let (mut app, _rx) = app();
+        for command in ["/context", "/status", "/permissions", "/files", "/memory", "/commands", "/version", "/rename"] {
+            let before = app.entries.len();
+            commands::run(&mut app, command);
+            assert!(matches!(app.entries[before..], [Entry::Info(_)]), "{command}");
+        }
     }
 }

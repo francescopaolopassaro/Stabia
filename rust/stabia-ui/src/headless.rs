@@ -90,6 +90,7 @@ pub async fn run(job: Headless) -> Result<bool, String> {
     )
     .with_max_turns(job.max_turns)
     .with_hooks(Hooks::load(&home)?)
+    .with_memory(stabia_core::agents::memory::Memory::new(&settings::home(), &root))
     .with_squeezer(Arc::new(Squeezer::open(&home)?))
     .with_mcp(home.join("mcp.json"));
     let result = agent.send(job.prompt, Default::default()).await.map_err(|e| e.to_string())?;

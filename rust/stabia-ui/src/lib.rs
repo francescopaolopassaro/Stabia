@@ -3,8 +3,10 @@
 mod app;
 mod commands;
 mod dock;
+mod extra;
 mod headless;
 mod markdown;
+mod prompts;
 mod sessions;
 mod update;
 mod settings;
