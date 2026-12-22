@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::background::{JobState, Jobs};
 use super::checkpoints::Checkpoints;
+use super::team::Board;
 use super::extensions::{mcp_tools, Hooks, Host};
 use super::types::{agent_types, AgentType};
 use super::memory::Memory;
@@ -43,6 +44,10 @@ const TODO: &str = "todo_write";
 const ASK: &str = "ask_user";
 const LEAVE_PLAN: &str = "exit_plan_mode";
 const TASK: &str = "task";
+const TEAM_CREATE: &str = "team_create";
+const TEAM_TASK: &str = "team_task";
+const TEAM_DELETE: &str = "team_delete";
+const SEND: &str = "agent_send";
 const MEMORY: &str = "memory";
 const SUB_AGENT_TURNS: usize = 30;
 
@@ -70,6 +75,8 @@ pub enum AgentEvent {
     Compacted,
     /// A background sub-agent ended; its answer is in the inbox.
     BackgroundDone { id: usize, description: String },
+    /// A worker wrote to the conversation; the message is in the inbox.
+    Message { from: String },
 }
 
 /// Where a front end hears what the agent is doing.
@@ -122,6 +129,12 @@ pub struct Agent {
     jobs: Option<Jobs>,
     checkpoints: Checkpoints,
     types: Vec<AgentType>,
+    board: Board,
+    /// What the team calls this agent: "lead", or a worker's name.
+    name: String,
+    /// A worker's way back to the conversation, and to its mates.
+    lead: Inbox,
+    team: Option<Jobs>,
     /// Compact when the last request filled this part of the window; `None` never.
     compact_at: Option<f64>,
 }
@@ -148,6 +161,7 @@ impl AgentSink for Followed {
                 self.1.step(self.2, format!("{name} {}", about.unwrap_or_default()));
             }
             AgentEvent::Usage(usage) => self.0.event(AgentEvent::Usage(usage)),
+            AgentEvent::Message { from } => self.0.event(AgentEvent::Message { from }),
             _ => {}
         }
     }
@@ -160,6 +174,13 @@ fn boxed_send(
     cancel: CancellationToken,
 ) -> Pin<Box<dyn Future<Output = Result<SendResult, ProviderError>> + Send + '_>> {
     Box::pin(agent.send(prompt, cancel))
+}
+
+fn outcome(result: Result<String, String>) -> (bool, String) {
+    match result {
+        Ok(said) => (true, said),
+        Err(why) => (false, format!("error: {why}")),
+    }
 }
 
 fn own_definition(name: &str, description: &str, properties: Value, required: &[&str]) -> ToolDefinition {
@@ -233,6 +254,10 @@ impl Agent {
             jobs: None,
             checkpoints: Checkpoints::default(),
             types: agent_types(&[]),
+            board: Board::default(),
+            name: "lead".into(),
+            lead: Inbox::default(),
+            team: None,
             compact_at: Some(COMPACT_AT),
         }
     }
@@ -261,6 +286,12 @@ impl Agent {
 
     pub fn with_agent_types(mut self, types: Vec<AgentType>) -> Self {
         self.types = types;
+        self
+    }
+
+    /// Where the team's tasks are, to be shown.
+    pub fn with_board(mut self, board: Board) -> Self {
+        self.board = board;
         self
     }
 
@@ -436,10 +467,47 @@ impl Agent {
                 serde_json::json!({
                     "description": {"type": "string"},
                     "prompt": {"type": "string"},
+                    "name": {"type": "string", "description": "what the team calls a background worker"},
                     "type": {"type": "string"},
                     "background": {"type": "boolean"}
                 }),
                 &["description", "prompt"],
+            ));
+        }
+        if self.delegates {
+            definitions.push(own_definition(
+                TEAM_CREATE,
+                "Start a team for a job too big for one agent: a fresh task board, seeded with tasks=\"first;second\". \
+                 One team at a time.",
+                serde_json::json!({"name": {"type": "string"}, "tasks": {"type": "string"}}),
+                &["name"],
+            ));
+            definitions.push(own_definition(
+                TEAM_DELETE,
+                "End the team and clear its board; tasks still open are listed. Running workers are not stopped.",
+                serde_json::json!({}),
+                &[],
+            ));
+        }
+        // A worker has no jobs of its own, but it does have a team.
+        if self.delegates || self.name != "lead" {
+            definitions.push(own_definition(
+                TEAM_TASK,
+                "The team's task board: create (subject, blocked_by=\"1;2\"), list, get, claim (takes an open task; only \
+                 one can), update (status pending|in_progress|completed). When you finish a task mark it completed and \
+                 list for the next open one. Your name is the owner.",
+                serde_json::json!({
+                    "action": {"type": "string", "enum": ["create", "list", "get", "claim", "update"]},
+                    "id": {"type": "string"}, "subject": {"type": "string"}, "description": {"type": "string"},
+                    "status": {"type": "string"}, "owner": {"type": "string"}, "blocked_by": {"type": "string"}
+                }),
+                &["action"],
+            ));
+            definitions.push(own_definition(
+                SEND,
+                "Send a message to a teammate by name, to \"lead\", or to \"*\" for every running worker.",
+                serde_json::json!({"to": {"type": "string"}, "message": {"type": "string"}}),
+                &["to", "message"],
             ));
         }
         if self.host.is_some() {
@@ -539,7 +607,7 @@ impl Agent {
                     SendOutcome::Completed
                 };
                 // The user said more while the answer was being written: go on with it.
-                if self.delegates && self.take_inbox() {
+                if (self.delegates || self.team.is_some()) && self.take_inbox() {
                     captured = String::new();
                     continue;
                 }
@@ -711,6 +779,14 @@ impl Agent {
         if let (ASK | LEAVE_PLAN, Some(host)) = (call.name.as_str(), &self.host) {
             return self.consult(host.as_ref(), call).await;
         }
+        let in_team = self.delegates || self.name != "lead";
+        match call.name.as_str() {
+            TEAM_CREATE if self.delegates => return outcome(self.board.create(&call.arguments)),
+            TEAM_DELETE if self.delegates => return (true, self.board.delete()),
+            TEAM_TASK if in_team => return outcome(self.board.task(&self.name, &call.arguments)),
+            SEND if in_team => return outcome(self.send_message(&call.arguments)),
+            _ => {}
+        }
         if call.name == TASK && self.delegates {
             return self.run_task(&call.arguments).await;
         }
@@ -787,8 +863,8 @@ impl Agent {
         let prompt = text("prompt");
         match self.jobs.clone().filter(|_| arguments["background"].as_bool() == Some(true)) {
             Some(jobs) => {
-                let id = self.start_background(jobs, kind, &text("description"), prompt);
-                (true, format!("started in the background as #{id}: its answer will arrive as a message"))
+                let (id, name) = self.start_background(jobs, kind, &text("name"), &text("description"), prompt);
+                (true, format!("{name} started in the background as #{id}: its answer will arrive as a message"))
             }
             None => {
                 let mut child = self.child(kind, Arc::new(Quiet(Arc::clone(&self.sink))));
@@ -803,26 +879,63 @@ impl Agent {
     /// Starts a job of the given type that runs beside the conversation.
     pub fn background(&self, kind: &str, description: &str, prompt: String) -> Option<usize> {
         let kind = self.types.iter().find(|t| t.name == kind)?;
-        Some(self.start_background(self.jobs.clone()?, kind, description, prompt))
+        Some(self.start_background(self.jobs.clone()?, kind, "", description, prompt).0)
     }
 
-    fn start_background(&self, jobs: Jobs, kind: &AgentType, description: &str, prompt: String) -> usize {
-        let (id, cancel) = jobs.start(&kind.name, description);
+    fn send_message(&self, args: &Value) -> Result<String, String> {
+        let text = |key: &str| args[key].as_str().unwrap_or_default().trim().to_string();
+        let (to, message) = (text("to"), text("message"));
+        if to.is_empty() || message.is_empty() {
+            return Err("agent_send needs to and message".into());
+        }
+        if to.eq_ignore_ascii_case("lead") && self.name != "lead" {
+            let inbox = Arc::clone(&self.lead);
+            inbox.lock().unwrap_or_else(|e| e.into_inner()).push(format!("[message from {}]\n{message}", self.name));
+            self.sink.event(AgentEvent::Message { from: self.name.clone() });
+            return Ok("sent to the lead".into());
+        }
+        match self.jobs.as_ref().or(self.team.as_ref()).map_or(0, |jobs| jobs.send(&self.name, &to, &message)) {
+            0 => Err(format!("no running worker '{to}'")),
+            sent => Ok(format!("sent to {sent}")),
+        }
+    }
+
+    fn start_background(
+        &self,
+        jobs: Jobs,
+        kind: &AgentType,
+        name: &str,
+        description: &str,
+        prompt: String,
+    ) -> (usize, String) {
+        let mail = Inbox::default();
+        let (id, name, cancel) = jobs.start(&kind.name, name, description, Arc::clone(&mail));
         let mut child = self.child(kind, Arc::new(Followed(Arc::clone(&self.sink), jobs.clone(), id)));
+        child.inbox = mail;
+        child.name = name.clone();
+        child.lead = Arc::clone(&self.inbox);
+        child.team = Some(jobs.clone());
         let (inbox, sink, description) = (Arc::clone(&self.inbox), Arc::clone(&self.sink), description.to_string());
+        let worker = name.clone();
         tokio::spawn(async move {
+            // A large swarm takes turns.
+            let places = jobs.places();
+            let _place = tokio::select! {
+                place = places.acquire_owned() => place,
+                () = cancel.cancelled() => return,
+            };
             let (state, said) = match boxed_send(&mut child, prompt, cancel).await {
                 Ok(result) => (JobState::Finished(result.text.clone()), result.text),
                 Err(e) => (JobState::Failed(e.to_string()), format!("it failed: {e}")),
             };
             // A stopped job says nothing.
             if jobs.finish(id, state) {
-                let message = format!("[background agent #{id} ({description}) has ended]\n{said}");
+                let message = format!("[background agent #{id} {worker} ({description}) has ended]\n{said}");
                 inbox.lock().unwrap_or_else(|e| e.into_inner()).push(message);
                 sink.event(AgentEvent::BackgroundDone { id, description });
             }
         });
-        id
+        (id, name)
     }
 
     /// A fresh agent of a type, under the same permissions.
@@ -848,6 +961,7 @@ impl Agent {
         .with_hooks(self.hooks.clone())
         .with_checkpoints(self.checkpoints.clone());
         child.delegates = false;
+        child.board = self.board.clone();
         child.memory = self.memory.clone();
         child.squeezer = self.squeezer.clone();
         child

@@ -6,6 +6,7 @@ pub mod context_window;
 pub mod failover;
 pub(crate) mod http;
 pub mod models;
+pub mod guard;
 pub mod providers;
 pub mod thinking;
 pub mod traits;

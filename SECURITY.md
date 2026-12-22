@@ -1,0 +1,21 @@
+# Security
+
+## Reporting a problem
+
+Please do not open a public issue. Use **Security → Report a vulnerability** on the GitHub
+repository, with the steps to reproduce it and what an attacker would gain. You will get an answer,
+and credit if you want it.
+
+## What Stabia protects
+
+- **Permissions.** Commands, writes outside the working folder and network access are asked about.
+  Projects you have not trusted do not contribute their own commands, agents or skills.
+- **Keys and conversations** are sealed on disk. On Windows with DPAPI plus a secret of Stabia's
+  own; elsewhere with ChaCha20-Poly1305 under a key tied to the machine.
+- **PrivacyGuard** masks personal data before it is sent to a cloud model.
+
+## What it does not protect against
+
+- A program built on purpose, running as your user, can repeat what Stabia does to open its files.
+- The agent's shell commands run with your rights. Permissions ask; they are not a sandbox.
+- Masking is pattern-based and can miss data. Do not treat it as a guarantee.

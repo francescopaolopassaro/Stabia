@@ -327,3 +327,23 @@ async fn the_files_a_turn_changed_can_be_put_back() {
     assert!(!run.work.join("new.txt").exists());
     assert!(checkpoints.revert().is_err());
 }
+
+#[tokio::test]
+async fn a_team_shares_a_board_and_a_worker_can_write_to_the_lead() {
+    use super::team::Board;
+    let steps = vec![
+        calls(&[("team_create", serde_json::json!({"name": "port", "tasks": "read;write"}))]),
+        calls(&[("team_task", serde_json::json!({"action": "claim", "id": "1"}))]),
+        calls(&[("agent_send", serde_json::json!({"to": "nobody", "message": "hi"}))]),
+        says("done"),
+    ];
+    let mut run = run(PermissionChoice::Once, steps);
+    let board = Board::default();
+    run.agent = run.agent.with_board(board.clone());
+    send(&mut run).await;
+    let results = tool_results(&run);
+    assert!(results[0].contains("2 task(s)"), "{results:?}");
+    assert!(results[1].contains("owner: lead"));
+    assert!(results[2].contains("no running worker"));
+    assert_eq!(board.view().1.len(), 2);
+}

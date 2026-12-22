@@ -2,6 +2,8 @@
 
 mod agent;
 pub mod background;
+pub mod bots;
+pub mod team;
 pub mod checkpoints;
 pub mod extensions;
 pub mod types;
