@@ -136,6 +136,7 @@ pub fn create_provider(config: ProviderConfig) -> Result<Box<dyn LlmProvider>, P
             p.provider_id = config.id;
             p.display_name = config.name;
             p.cache_control = config.cache_control;
+            p.extra_body = config.extra_body;
             if !config.base_url.is_empty() {
                 p.base_url = config.base_url;
             }

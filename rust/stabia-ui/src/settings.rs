@@ -18,6 +18,9 @@ pub struct Provider {
     pub base_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     api_key: Option<String>,
+    /// The thinking level asked for unless another is chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -38,7 +41,7 @@ pub fn home() -> PathBuf {
 impl Provider {
     pub fn new(kind: ProviderKind, model: String, base_url: String, key: Option<&str>) -> Result<Self, String> {
         let api_key = key.filter(|k| !k.is_empty()).map(secrets::seal).transpose()?;
-        Ok(Self { kind, model, base_url, api_key })
+        Ok(Self { kind, model, base_url, api_key, thinking: None })
     }
 
     pub fn has_key(&self) -> bool {

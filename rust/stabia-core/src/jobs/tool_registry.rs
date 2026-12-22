@@ -73,6 +73,11 @@ impl ToolRegistry {
         self.tools.get(name).map(|t| t.as_ref())
     }
 
+    /// Keeps only the tools `keep` accepts.
+    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.tools.retain(|name, _| keep(name));
+    }
+
     /// List all registered tool names.
     pub fn list_tools(&self) -> Vec<&str> {
         self.tools.keys().map(|k| k.as_str()).collect()

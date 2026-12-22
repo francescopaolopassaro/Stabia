@@ -9,6 +9,8 @@ mod markdown;
 mod prompts;
 mod sessions;
 mod update;
+mod usage;
+mod work;
 mod settings;
 mod view;
 pub mod wasp;

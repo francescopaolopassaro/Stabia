@@ -7,6 +7,7 @@ pub mod failover;
 pub(crate) mod http;
 pub mod models;
 pub mod providers;
+pub mod thinking;
 pub mod traits;
 
 pub use catalog::{create_provider, presets, ProviderConfig, ProviderKind, ProviderPreset};

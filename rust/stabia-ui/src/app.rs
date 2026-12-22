@@ -17,7 +17,12 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use stabia_core::agents::extensions::{find_skills, Hooks, Host, SkillTool};
+use stabia_core::agents::background::Jobs;
+use stabia_core::agents::checkpoints::Checkpoints;
 use stabia_core::agents::memory::Memory;
+use stabia_core::agents::types::agent_types;
+use stabia_core::llm::thinking;
+use crate::{usage, work};
 use stabia_core::agents::{Agent, AgentEvent, AgentSink, SendOutcome, SendResult, Inbox};
 use stabia_core::compressor::squeeze::{CodeMode, Squeezer, TERSE};
 use stabia_core::privacy_guard::shield::{Shield, Shielded};
@@ -56,6 +61,8 @@ pub struct Options {
 }
 
 pub(crate) enum Msg {
+    /// A `/shell` command ended: tab, command, status, output.
+    Shell(u64, String, String, String),
     Agent(u64, AgentEvent),
     Ask(u64, PermissionRequest, bool, oneshot::Sender<PermissionChoice>),
     /// The agent wants to be told something.
@@ -274,6 +281,15 @@ pub(crate) struct Chat {
     pub title: String,
     /// Typed while a turn ran, not yet read by the model.
     pub inbox: Inbox,
+    /// The configured provider this tab uses.
+    pub provider_id: String,
+    pub thinking: Option<String>,
+    /// The same model, for questions asked beside the conversation.
+    pub aside: Arc<dyn LlmProvider>,
+    pub jobs: Jobs,
+    pub checkpoints: Checkpoints,
+    /// Where usage is recorded, and for which folder; nowhere in tests.
+    ledger: Option<(PathBuf, String)>,
 }
 
 /// The argument that says what a tool call is about.
@@ -369,6 +385,12 @@ impl Chat {
         }
     }
 
+    fn record(&self, record: usage::Record) {
+        if let Some((file, folder)) = &self.ledger {
+            usage::add(file, usage::Record { folder: folder.clone(), model: self.model.clone(), ..record });
+        }
+    }
+
     fn agent_event(&mut self, event: AgentEvent) {
         match event {
             AgentEvent::Text(t) => match self.entries.last_mut() {
@@ -384,7 +406,8 @@ impl Chat {
                 let (title, diff) = (title(&name, &arguments), diff(&name, &arguments));
                 self.push(Entry::Tool { id, name, title, ok: None, output: String::new(), diff });
             }
-            AgentEvent::ToolFinished { id, ok, output, .. } => {
+            AgentEvent::ToolFinished { id, name, ok, output } => {
+                self.record(usage::Record { tool: Some(name), failed: !ok, ..Default::default() });
                 let call = self.entries.iter_mut().rev().find(|e| matches!(e, Entry::Tool { id: i, ok: None, .. } if *i == id));
                 if let Some(Entry::Tool { name, title, ok: state, output: shown, .. }) = call {
                     *state = Some(ok);
@@ -403,12 +426,22 @@ impl Chat {
                 }
             }
             AgentEvent::Usage(u) => {
+                self.record(usage::Record {
+                    input: u.input_tokens,
+                    output: u.output_tokens,
+                    cached: u.cached_input_tokens,
+                    cost: u.cost,
+                    ..Default::default()
+                });
                 self.stats.usage(u.input_tokens, u.output_tokens);
                 self.tokens.0 += u.input_tokens;
                 self.tokens.1 += u.output_tokens;
             }
             AgentEvent::Tasks(tasks) => self.stats.tasks = tasks,
             AgentEvent::Compacted => self.push(Entry::Notice("conversation compacted to a summary".into())),
+            AgentEvent::BackgroundDone { id, description } => {
+                self.push(Entry::Notice(format!("background agent #{id} ({description}) has ended")));
+            }
         }
     }
 }
@@ -436,6 +469,8 @@ pub(crate) struct App {
     pub dock_row: usize,
     pub dock_rows: Vec<Action>,
     pub mouse: bool,
+    /// `/shell` asked for a terminal.
+    pub shell_requested: bool,
     /// A wizard or `/freerouter` task is running.
     pub working: bool,
     pub started: Instant,
@@ -463,13 +498,13 @@ impl DerefMut for App {
 }
 
 /// The provider asked for on the command line or with `/model`.
-pub(crate) fn provider_for(
+/// The configuration of a provider, saved or preset.
+pub(crate) fn model_config(
     id: &str,
     model: Option<&str>,
     base_url: Option<&str>,
-    router: &Arc<FreeRouter>,
     saved: &Settings,
-) -> Result<Arc<dyn LlmProvider>, String> {
+) -> Result<ProviderConfig, String> {
     let mut config = match saved.providers.get(id) {
         Some(provider) => provider.config(id)?,
         None => ProviderConfig::from_preset(id).ok_or_else(|| {
@@ -481,12 +516,36 @@ pub(crate) fn provider_for(
     if let Some(model) = model {
         config.model = model.to_string();
     }
+    if let Some(url) = base_url {
+        config.base_url = url.to_string();
+    }
+    Ok(config)
+}
+
+pub(crate) fn provider_for(
+    id: &str,
+    model: Option<&str>,
+    base_url: Option<&str>,
+    router: &Arc<FreeRouter>,
+    saved: &Settings,
+) -> Result<Arc<dyn LlmProvider>, String> {
+    let level = saved.providers.get(id).and_then(|p| p.thinking.clone());
+    provider_at(id, model, base_url, level.as_deref(), router, saved)
+}
+
+/// The provider, asking for the given thinking level.
+pub(crate) fn provider_at(
+    id: &str,
+    model: Option<&str>,
+    base_url: Option<&str>,
+    level: Option<&str>,
+    router: &Arc<FreeRouter>,
+    saved: &Settings,
+) -> Result<Arc<dyn LlmProvider>, String> {
+    let mut config = model_config(id, model, base_url, saved)?;
     if config.kind == ProviderKind::FreeRouter {
         // Shared with `/freerouter`, so that what is set up there is used at once.
         return Ok(Arc::new(FreeRouterProvider::new(config.id, config.name, config.model, Arc::clone(router))));
-    }
-    if let Some(url) = base_url {
-        config.base_url = url.to_string();
     }
     if config.model.is_empty() {
         return Err(format!("'{id}' has no default model: give one"));
@@ -494,6 +553,10 @@ pub(crate) fn provider_for(
     let variable = format!("{}_API_KEY", id.to_uppercase().replace('-', "_"));
     if config.api_key.is_none() {
         config.api_key = std::env::var(variable).or_else(|_| std::env::var("STABIA_API_KEY")).ok();
+    }
+    // A level saved for one model may mean nothing to another.
+    if let Err(e) = thinking::apply(&mut config, level) {
+        tracing::warn!("{e}");
     }
     create_provider(config).map(Arc::from).map_err(|e| e.to_string())
 }
@@ -529,7 +592,7 @@ pub(crate) fn system_prompt(root: &std::path::Path, trusted: bool) -> String {
 
 impl App {
     /// A new conversation answered by `provider`.
-    fn chat(&mut self, provider: Arc<dyn LlmProvider>) -> Chat {
+    fn chat(&mut self, provider_id: &str, provider: Arc<dyn LlmProvider>) -> Chat {
         self.next_id += 1;
         let id = self.next_id;
         let edits = self.rules.edit_mode(&self.root).unwrap_or_default();
@@ -556,6 +619,8 @@ impl App {
         let window = if provider.provider_id() == "free-router" { self.router.suggested_window() } else { DEFAULT_WINDOW };
         // Everything that goes to a model passes through the shield.
         let provider: Arc<dyn LlmProvider> = Arc::new(Shielded::new(provider, Arc::clone(&self.shield)));
+        let aside = Arc::clone(&provider);
+        let (jobs, checkpoints) = (Jobs::default(), Checkpoints::default());
         let mut prompt = system_prompt(&self.root, trusted);
         if self.squeezer.config().enabled && self.squeezer.config().terse {
             prompt.push_str("\n\n");
@@ -575,6 +640,9 @@ impl App {
         .with_hooks(hooks.unwrap_or_default())
         .with_squeezer(Arc::clone(&self.squeezer))
         .with_inbox(Arc::clone(&inbox))
+        .with_jobs(jobs.clone())
+        .with_checkpoints(checkpoints.clone())
+        .with_agent_types(agent_types(&work::type_folders(&self.root, trusted)))
         .with_memory(Memory::new(&home, &self.root));
         if !cfg!(test) {
             agent = agent.with_mcp(home.join("mcp.json"));
@@ -598,6 +666,12 @@ impl App {
             session: None,
             title: String::new(),
             inbox,
+            provider_id: provider_id.to_string(),
+            thinking: self.settings.providers.get(provider_id).and_then(|p| p.thinking.clone()),
+            aside,
+            jobs,
+            checkpoints,
+            ledger: (!cfg!(test)).then(|| (home.join("usage.jsonl"), self.root.display().to_string())),
         }
     }
 
@@ -605,11 +679,58 @@ impl App {
         if self.chats.len() >= MAX_TABS {
             return Err(format!("{MAX_TABS} tabs are enough: close one with /tab close"));
         }
-        let provider = provider_for(provider, model, None, &self.router, &self.settings)?;
-        let chat = self.chat(provider);
+        let id = provider;
+        let provider = provider_for(id, model, None, &self.router, &self.settings)?;
+        let chat = self.chat(id, provider);
         self.chats.push(chat);
         self.active = self.chats.len() - 1;
         Ok(())
+    }
+
+    /// Has another model, or the same at another level, answer this tab.
+    pub fn switch_model(&mut self, id: &str, model: Option<&str>, level: Option<&str>) -> Result<(), String> {
+        if self.agent.is_none() {
+            return Err("A turn is running: stop it first (Esc).".into());
+        }
+        let provider = provider_at(id, model, None, level, &self.router, &self.settings)?;
+        self.provider_name = provider.display_name().to_string();
+        self.model = provider.model_id().to_string();
+        self.provider_id = id.to_string();
+        self.thinking = level.map(str::to_string);
+        let provider: Arc<dyn LlmProvider> = Arc::new(Shielded::new(provider, Arc::clone(&self.shield)));
+        self.aside = Arc::clone(&provider);
+        if let Some(agent) = self.agent.as_mut() {
+            agent.swap_provider(provider);
+        }
+        Ok(())
+    }
+
+    /// Starts a background agent from a command.
+    pub fn start_background(&mut self, kind: &str, prompt: &str) {
+        let description: String = prompt.chars().take(60).collect();
+        let started = match &self.agent {
+            Some(agent) => agent.background(kind, &description, prompt.to_string()),
+            None => return self.error("A turn is running: stop it first (Esc)."),
+        };
+        match started {
+            Some(id) => self.info(format!("Started #{id}: /tasks shows it.")),
+            None => self.error(format!("No agent type '{kind}'.")),
+        }
+    }
+
+    /// Takes up what reached an idle tab's inbox.
+    fn run_waiting(&mut self, at: usize) {
+        let chat = &self.chats[at];
+        if chat.agent.is_none() {
+            return;
+        }
+        let left = std::mem::take(&mut *chat.inbox.lock().unwrap_or_else(|e| e.into_inner()));
+        if left.is_empty() {
+            return;
+        }
+        let front = std::mem::replace(&mut self.active, at);
+        self.run_turn(left.join("\n\n"));
+        self.active = front;
     }
 
     pub fn close_tab(&mut self) {
@@ -750,8 +871,26 @@ impl App {
     pub fn message(&mut self, message: Msg) {
         match message {
             Msg::Agent(id, event) => {
-                if let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) {
-                    chat.agent_event(event);
+                if let Some(at) = self.chats.iter().position(|c| c.id == id) {
+                    let ended = matches!(event, AgentEvent::BackgroundDone { .. });
+                    self.chats[at].agent_event(event);
+                    if ended {
+                        self.run_waiting(at);
+                    }
+                }
+            }
+            Msg::Shell(id, command, status, output) => {
+                let Some(at) = self.chats.iter().position(|c| c.id == id) else {
+                    return;
+                };
+                let chat = &mut self.chats[at];
+                chat.push(Entry::Info(format!("$ {command} · {status}\n{output}")));
+                let note = format!(
+                    "I ran this myself in the terminal (no need to answer now):\n$ {command}\n{status}\n{output}"
+                );
+                match chat.agent.as_mut() {
+                    Some(agent) => agent.note(note),
+                    None => chat.inbox.lock().unwrap_or_else(|e| e.into_inner()).push(note),
                 }
             }
             Msg::Ask(chat, request, offer_trust, reply) => {
@@ -780,8 +919,9 @@ impl App {
                         chat.push(Entry::Error(e.to_string()));
                     }
                 }
-                self.asks.retain(|a| a.chat != id);
-                self.questions.retain(|q| q.chat != id);
+                // What a background agent asks stays; what the ended turn asked has nobody waiting.
+                self.asks.retain(|a| a.chat != id || !a.reply.is_closed());
+                self.questions.retain(|q| q.chat != id || !q.reply.is_closed());
                 self.save(at);
                 if !left.is_empty() {
                     let text = left.join("\n\n");
@@ -1264,6 +1404,7 @@ impl App {
             dock_row: 0,
             dock_rows: Vec::new(),
             mouse: true,
+            shell_requested: false,
             working: false,
             started: Instant::now(),
             intro: None,
@@ -1273,7 +1414,7 @@ impl App {
             menu: 0,
             quit_armed: None,
         };
-        let first = app.chat(provider);
+        let first = app.chat(&chosen, provider);
         app.chats.push(first);
         if options.resume_last {
             let last = app.sessions.as_ref().and_then(|s| s.list(&app.root).ok()?.into_iter().next());
@@ -1290,6 +1431,30 @@ impl App {
         }
         Ok((app, rx))
     }
+}
+
+/// Gives the terminal to a shell until it exits.
+fn open_shell(app: &mut App) -> ratatui::DefaultTerminal {
+    let _ = crossterm::execute!(std::io::stdout(), DisableBracketedPaste, DisableMouseCapture);
+    ratatui::restore();
+    let program = if cfg!(windows) {
+        let (program, _, posix) = shell_program();
+        if posix { program } else { "powershell.exe".into() }
+    } else {
+        std::env::var_os("SHELL").map_or_else(|| "/bin/sh".into(), PathBuf::from)
+    };
+    println!("A shell in {}: type exit to come back to Stabia.", app.root.display());
+    let status = std::process::Command::new(program).current_dir(&app.root).status();
+    let terminal = ratatui::init();
+    let _ = crossterm::execute!(std::io::stdout(), EnableBracketedPaste);
+    if app.mouse {
+        let _ = crossterm::execute!(std::io::stdout(), EnableMouseCapture);
+    }
+    match status {
+        Ok(_) => app.info("Back from the shell."),
+        Err(e) => app.error(format!("could not open a shell: {e}")),
+    }
+    terminal
 }
 
 pub async fn run(options: Options) -> anyhow::Result<()> {
@@ -1335,6 +1500,12 @@ pub async fn run(options: Options) -> anyhow::Result<()> {
         }
         if app.quit {
             break Ok(());
+        }
+        if std::mem::take(&mut app.shell_requested) {
+            // The reader must be gone, or it takes what is typed in the other terminal.
+            drop(events);
+            terminal = open_shell(&mut app);
+            events = EventStream::new();
         }
     };
     for chat in &app.chats {
@@ -1544,6 +1715,16 @@ mod tests {
             let before = app.entries.len();
             commands::run(&mut app, command);
             assert!(matches!(app.entries[before..], [Entry::Info(_)]), "{command}");
+        }
+    }
+
+    #[tokio::test]
+    async fn think_stats_tasks_and_agents_answer() {
+        let (mut app, _rx) = app();
+        for command in ["/think", "/fast", "/stats clear", "/tasks", "/agents", "/agents explore", "/agents edit"] {
+            let before = app.entries.len();
+            commands::run(&mut app, command);
+            assert!(matches!(app.entries[before..], [Entry::Info(_)]), "{command}: {}", app.entries.len() - before);
         }
     }
 }

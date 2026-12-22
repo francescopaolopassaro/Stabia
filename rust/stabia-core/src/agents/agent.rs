@@ -2,9 +2,8 @@
 //! gate, feed the results back, until it answers. Ported from the core of the C#
 //! `Agent.SendCoreAsync`.
 //!
-//! Compaction here is one summary of everything, and sub-agents are one level deep, run one at a
-//! time: both simpler than the C# ones. Not ported: mail, background agents, and the retries for
-//! local models.
+//! Compaction here is one summary of everything, and sub-agents are one level deep: both simpler
+//! than the C# ones. Not ported: mail and the retries for local models.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -16,7 +15,10 @@ use futures::StreamExt;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use super::background::{JobState, Jobs};
+use super::checkpoints::Checkpoints;
 use super::extensions::{mcp_tools, Hooks, Host};
+use super::types::{agent_types, AgentType};
 use super::memory::Memory;
 use crate::compressor::squeeze::Squeezer;
 use crate::jobs::builtin_tools::register_builtins;
@@ -66,6 +68,8 @@ pub enum AgentEvent {
     Tasks(Vec<(String, String)>),
     /// The history was replaced by a summary.
     Compacted,
+    /// A background sub-agent ended; its answer is in the inbox.
+    BackgroundDone { id: usize, description: String },
 }
 
 /// Where a front end hears what the agent is doing.
@@ -114,6 +118,12 @@ pub struct Agent {
     delegates: bool,
     inbox: Inbox,
     memory: Option<Memory>,
+    /// Where background sub-agents are followed; without it every sub-agent is waited for.
+    jobs: Option<Jobs>,
+    checkpoints: Checkpoints,
+    types: Vec<AgentType>,
+    /// Compact when the last request filled this part of the window; `None` never.
+    compact_at: Option<f64>,
 }
 
 /// A sub-agent's work is shown, its words are not: they go back to the one that asked.
@@ -125,6 +135,31 @@ impl AgentSink for Quiet {
             self.0.event(event);
         }
     }
+}
+
+/// A background job's tools are noted on the job; only what the user must see goes on.
+struct Followed(Arc<dyn AgentSink>, Jobs, usize);
+
+impl AgentSink for Followed {
+    fn event(&self, event: AgentEvent) {
+        match event {
+            AgentEvent::ToolStarted { name, arguments, .. } => {
+                let about = ["command", "file", "path", "pattern"].iter().find_map(|k| arguments[*k].as_str());
+                self.1.step(self.2, format!("{name} {}", about.unwrap_or_default()));
+            }
+            AgentEvent::Usage(usage) => self.0.event(AgentEvent::Usage(usage)),
+            _ => {}
+        }
+    }
+}
+
+/// The loop calls itself through a sub-agent: a named, boxed future breaks the cycle.
+fn boxed_send(
+    agent: &mut Agent,
+    prompt: String,
+    cancel: CancellationToken,
+) -> Pin<Box<dyn Future<Output = Result<SendResult, ProviderError>> + Send + '_>> {
+    Box::pin(agent.send(prompt, cancel))
 }
 
 fn own_definition(name: &str, description: &str, properties: Value, required: &[&str]) -> ToolDefinition {
@@ -195,6 +230,10 @@ impl Agent {
             delegates: true,
             inbox: Inbox::default(),
             memory: None,
+            jobs: None,
+            checkpoints: Checkpoints::default(),
+            types: agent_types(&[]),
+            compact_at: Some(COMPACT_AT),
         }
     }
 
@@ -208,6 +247,36 @@ impl Agent {
     pub fn with_memory(mut self, memory: Memory) -> Self {
         self.memory = Some(memory);
         self
+    }
+
+    pub fn with_jobs(mut self, jobs: Jobs) -> Self {
+        self.jobs = Some(jobs);
+        self
+    }
+
+    pub fn with_checkpoints(mut self, checkpoints: Checkpoints) -> Self {
+        self.checkpoints = checkpoints;
+        self
+    }
+
+    pub fn with_agent_types(mut self, types: Vec<AgentType>) -> Self {
+        self.types = types;
+        self
+    }
+
+    /// Whether work may be handed to sub-agents.
+    pub fn set_delegation(&mut self, on: bool) {
+        self.delegates = on;
+    }
+
+    /// When to compact by itself, as a part of the window; `None` only when asked.
+    pub fn set_auto_compact(&mut self, at: Option<f64>) {
+        self.compact_at = at;
+    }
+
+    /// Adds something the model should know, without starting a turn.
+    pub fn note(&mut self, text: impl Into<String>) {
+        self.messages.push(ChatMessage::user(text));
     }
 
     /// Puts what arrived meanwhile into the conversation. Says whether there was anything.
@@ -356,11 +425,20 @@ impl Agent {
             ));
         }
         if self.delegates {
+            let kinds: String = self.types.iter().map(|t| format!("\n- {}: {}", t.name, t.description)).collect();
             definitions.push(own_definition(
                 TASK,
-                "Hand a self-contained job to a sub-agent with a fresh context: a wide search, a review. It \
-                 sees only the prompt you write and answers with its findings.",
-                serde_json::json!({"description": {"type": "string"}, "prompt": {"type": "string"}}),
+                &format!(
+                    "Hand a self-contained job to a sub-agent with a fresh context. It sees only the prompt you \
+                     write and answers with its findings. With background true you go on working and its answer \
+                     arrives later as a message. Types:{kinds}"
+                ),
+                serde_json::json!({
+                    "description": {"type": "string"},
+                    "prompt": {"type": "string"},
+                    "type": {"type": "string"},
+                    "background": {"type": "boolean"}
+                }),
                 &["description", "prompt"],
             ));
         }
@@ -387,7 +465,10 @@ impl Agent {
         prompt: impl Into<String>,
         cancel: CancellationToken,
     ) -> Result<SendResult, ProviderError> {
-        let full = self.context_window.is_some_and(|w| self.last_input as f64 > w as f64 * COMPACT_AT);
+        let full = self
+            .context_window
+            .zip(self.compact_at)
+            .is_some_and(|(w, at)| self.last_input as f64 > w as f64 * at);
         if full {
             self.sink.event(AgentEvent::Notice("the context is almost full: compacting".into()));
             if let Err(e) = self.compact(cancel.clone()).await {
@@ -398,6 +479,9 @@ impl Agent {
             let (found, problems) = mcp_tools(&file).await;
             found.into_iter().for_each(|tool| self.tools.register(tool));
             problems.into_iter().for_each(|p| self.sink.event(AgentEvent::Notice(p)));
+        }
+        if self.delegates {
+            self.checkpoints.begin_turn();
         }
         self.messages.push(ChatMessage::user(prompt));
         let tools = self.tool_definitions();
@@ -628,11 +712,7 @@ impl Agent {
             return self.consult(host.as_ref(), call).await;
         }
         if call.name == TASK && self.delegates {
-            let prompt = call.arguments["prompt"].as_str().unwrap_or_default().to_string();
-            return match self.delegate(prompt).await {
-                Ok(text) => (true, text),
-                Err(e) => (false, format!("the sub-agent failed: {e}")),
-            };
+            return self.run_task(&call.arguments).await;
         }
         if self.tools.get(&call.name).is_none() {
             return (false, format!("unknown tool: {}", call.name));
@@ -652,6 +732,7 @@ impl Agent {
             }
             approved.push(request.display.clone().into());
         }
+        self.checkpoints.before(self.policy.root(), &call.name, &args);
         match self.tools.run_approved(&call.name, &args, approved).await {
             Ok(job) => {
                 let ok = job.status != ToolStatus::Failed;
@@ -696,27 +777,80 @@ impl Agent {
         (true, "The plan is approved. Carry it out.".into())
     }
 
-    /// Runs a job in a fresh context, under the same permissions. Boxed, as the loop calls itself.
-    fn delegate(&self, prompt: String) -> Pin<Box<dyn Future<Output = Result<String, ProviderError>> + Send + '_>> {
-        Box::pin(async move {
-            let mut tools = ToolRegistry::new(self.policy.root().to_path_buf());
-            register_builtins(&mut tools);
-            let system = self.messages.iter().find(|m| m.role == ChatRole::System).map_or("", |m| m.content.as_str());
-            let mut child = Agent::new(
-                Arc::clone(&self.provider),
-                tools,
-                Arc::clone(&self.policy),
-                Arc::clone(&self.gate),
-                Arc::new(Quiet(Arc::clone(&self.sink))),
-                format!("{system}\n\nYou are a sub-agent: do the job you are given and report what you found."),
-            )
-            .with_max_turns(SUB_AGENT_TURNS)
-            .with_hooks(self.hooks.clone());
-            child.delegates = false;
-            child.memory = self.memory.clone();
-            child.squeezer = self.squeezer.clone();
-            child.send(prompt, CancellationToken::new()).await.map(|r| r.text)
-        })
+    async fn run_task(&self, arguments: &Value) -> (bool, String) {
+        let text = |key: &str| arguments[key].as_str().unwrap_or_default().to_string();
+        let wanted = if text("type").is_empty() { "general".to_string() } else { text("type") };
+        let Some(kind) = self.types.iter().find(|t| t.name == wanted) else {
+            let names: Vec<&str> = self.types.iter().map(|t| t.name.as_str()).collect();
+            return (false, format!("unknown agent type '{wanted}': {}", names.join(", ")));
+        };
+        let prompt = text("prompt");
+        match self.jobs.clone().filter(|_| arguments["background"].as_bool() == Some(true)) {
+            Some(jobs) => {
+                let id = self.start_background(jobs, kind, &text("description"), prompt);
+                (true, format!("started in the background as #{id}: its answer will arrive as a message"))
+            }
+            None => {
+                let mut child = self.child(kind, Arc::new(Quiet(Arc::clone(&self.sink))));
+                match boxed_send(&mut child, prompt, CancellationToken::new()).await {
+                    Ok(result) => (true, result.text),
+                    Err(e) => (false, format!("the sub-agent failed: {e}")),
+                }
+            }
+        }
+    }
+
+    /// Starts a job of the given type that runs beside the conversation.
+    pub fn background(&self, kind: &str, description: &str, prompt: String) -> Option<usize> {
+        let kind = self.types.iter().find(|t| t.name == kind)?;
+        Some(self.start_background(self.jobs.clone()?, kind, description, prompt))
+    }
+
+    fn start_background(&self, jobs: Jobs, kind: &AgentType, description: &str, prompt: String) -> usize {
+        let (id, cancel) = jobs.start(&kind.name, description);
+        let mut child = self.child(kind, Arc::new(Followed(Arc::clone(&self.sink), jobs.clone(), id)));
+        let (inbox, sink, description) = (Arc::clone(&self.inbox), Arc::clone(&self.sink), description.to_string());
+        tokio::spawn(async move {
+            let (state, said) = match boxed_send(&mut child, prompt, cancel).await {
+                Ok(result) => (JobState::Finished(result.text.clone()), result.text),
+                Err(e) => (JobState::Failed(e.to_string()), format!("it failed: {e}")),
+            };
+            // A stopped job says nothing.
+            if jobs.finish(id, state) {
+                let message = format!("[background agent #{id} ({description}) has ended]\n{said}");
+                inbox.lock().unwrap_or_else(|e| e.into_inner()).push(message);
+                sink.event(AgentEvent::BackgroundDone { id, description });
+            }
+        });
+        id
+    }
+
+    /// A fresh agent of a type, under the same permissions.
+    fn child(&self, kind: &AgentType, sink: Arc<dyn AgentSink>) -> Agent {
+        let mut tools = ToolRegistry::new(self.policy.root().to_path_buf());
+        register_builtins(&mut tools);
+        if let Some(allowed) = &kind.tools {
+            tools.retain(|name| allowed.iter().any(|a| a == name));
+        }
+        let system = self.messages.iter().find(|m| m.role == ChatRole::System).map_or("", |m| m.content.as_str());
+        let mut child = Agent::new(
+            Arc::clone(&self.provider),
+            tools,
+            Arc::clone(&self.policy),
+            Arc::clone(&self.gate),
+            sink,
+            format!(
+                "{system}\n\nYou are a sub-agent: do the job you are given and report what you found.\n{}",
+                kind.briefing
+            ),
+        )
+        .with_max_turns(SUB_AGENT_TURNS)
+        .with_hooks(self.hooks.clone())
+        .with_checkpoints(self.checkpoints.clone());
+        child.delegates = false;
+        child.memory = self.memory.clone();
+        child.squeezer = self.squeezer.clone();
+        child
     }
 
     async fn summarise_at_cap(&mut self, tools: &[ToolDefinition], cancel: &CancellationToken) -> String {

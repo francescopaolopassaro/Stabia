@@ -1,0 +1,678 @@
+//! The housekeeping commands: providers, saved conversations, taking changes back, settings,
+//! checks, and the small requests to the model that Kodinn CLI offers.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use stabia_core::llm::catalog::presets;
+use stabia_core::llm::{ChatMessage, ChatRole};
+use stabia_core::permissions::PermissionKind;
+
+use crate::app::{App, Entry, Mode, Msg};
+use crate::settings::{self, Settings};
+
+const COLORS: &[&str] = &["yellow", "blue", "green", "red", "magenta", "cyan", "white"];
+const CHANGELOG: &str = include_str!("../../CHANGELOG.md");
+
+/// The command and its line; `false` when it is not one of these.
+pub(crate) fn run(app: &mut App, command: &str, rest: &[&str], argument: &str) -> bool {
+    match command {
+        "/providers" => providers(app, rest),
+        "/btw" => aside(app, argument),
+        "/tag" => tag(app, argument),
+        "/color" => color(app, argument),
+        "/pr" => pull_request(app, argument),
+        "/magicdocs" => magic_docs(app, argument),
+        "/sessions" => sessions(app, rest),
+        "/rewind" | "/revert" => rewind(app),
+        "/next" => next(app),
+        "/open" => open(app, argument),
+        "/ide" => ide(app, rest),
+        "/config" | "/setup" | "/settings" => config(app),
+        "/keybindings" => app.info(KEYS),
+        "/terminal-setup" => app.info(
+            "Nothing to set up: Stabia reads Alt+Enter and Ctrl+J for a new line, and the mouse where the \
+             terminal offers it (/mouse off to select text freely).",
+        ),
+        "/doctor" => doctor(app),
+        "/add-dir" => add_dir(app, argument),
+        "/allow" => allow(app, rest, argument),
+        "/env" => environment(app, argument),
+        "/release-notes" => app.info(CHANGELOG.trim()),
+        "/feedback" => app.info(
+            "Report a problem or an idea at https://github.com/francescopaolopassaro/Stabia/issues — /export \
+             saves the conversation to attach, after you have read it.",
+        ),
+        "/output-style" => output_style(app, argument),
+        "/branch" => branch(app),
+        "/statusline" => status_line(app, argument),
+        "/cd" => change_folder(app, argument),
+        "/autocompact" => auto_compact(app, rest),
+        "/background" => {
+            if argument.is_empty() {
+                crate::work::tasks(app, &[]);
+            } else {
+                app.start_background("general", argument);
+            }
+        }
+        "/heapdump" => app.info("Stabia is a native program: there is no managed heap to dump. /stats and /context show its use."),
+        "/vim" => app.info("Vim keys are not available in the input line yet."),
+        "/upgrade" => app.info("Stabia has no subscription: /update installs the latest version, /model changes who answers."),
+        "/workflows" => workflows(app),
+        _ => return false,
+    }
+    true
+}
+
+const KEYS: &str = "\
+Keys cannot be changed yet. They are:
+  Enter send · Alt+Enter or Ctrl+J new line · Ctrl+U empty the line · Up/Down history
+  PageUp/PageDown scroll · Shift+Tab next mode · Esc stop the turn · Ctrl+C twice to quit
+  F1 help · F2 next dock · F3 agent · F4 permissions · F5 panel · F6 next tab · F7 tasks
+  F8 models · F9 new tab · F10 mode · F12 export · Shift+F8 privacy · Shift+F9 compression";
+
+fn providers(app: &mut App, rest: &[&str]) {
+    let home = settings::home();
+    match rest {
+        [] | ["list"] => {
+            let saved = crate::commands::list_providers_text().unwrap_or_else(|e| e);
+            let known: Vec<&str> = presets().iter().map(|p| p.id).collect();
+            app.info(format!(
+                "{saved}\nPresets: {}\n/providers add NAME KIND BASE_URL MODEL · default|test|remove NAME · key NAME",
+                known.join(", ")
+            ));
+        }
+        ["add", name, kind, url, model] => {
+            let new = crate::commands::NewProvider {
+                name: name.to_string(),
+                kind: kind.to_string(),
+                model: model.to_string(),
+                base_url: url.to_string(),
+                api_key: None,
+                default: false,
+            };
+            match crate::commands::add_provider(new) {
+                Ok(said) => {
+                    reload(app);
+                    app.info(format!("{said} Paste its key now (it is not shown), or press Enter for none."));
+                    app.mode = Mode::Key(name.to_string());
+                }
+                Err(e) => app.error(e),
+            }
+        }
+        ["key", name] if app.settings.providers.contains_key(*name) => {
+            app.info(format!("Paste the key for {name} (it is not shown), or press Enter to leave it."));
+            app.mode = Mode::Key(name.to_string());
+        }
+        ["default", name] => {
+            if !app.settings.providers.contains_key(*name) && !presets().iter().any(|p| p.id == *name) {
+                return app.error(format!("No provider '{name}'."));
+            }
+            change(app, &home, |s| s.default_provider = Some(name.to_string()), format!("Default provider: {name}."));
+        }
+        ["remove", name] => {
+            if !app.settings.providers.contains_key(*name) {
+                return app.error(format!("No saved provider '{name}'."));
+            }
+            change(
+                app,
+                &home,
+                |s| {
+                    s.providers.remove(*name);
+                    if s.default_provider.as_deref() == Some(*name) {
+                        s.default_provider = None;
+                    }
+                },
+                format!("Removed {name} and its key."),
+            );
+        }
+        ["test", name] => {
+            let (tx, name) = (app.tx.clone(), name.to_string());
+            app.info(format!("Asking {name}…"));
+            tokio::spawn(async move {
+                let message = match crate::commands::test_provider(&name).await {
+                    Ok(said) => Msg::Info(said),
+                    Err(e) => Msg::Error(e),
+                };
+                let _ = tx.send(message);
+            });
+        }
+        _ => app.error("/providers [list | add NAME KIND BASE_URL MODEL | key|default|test|remove NAME]"),
+    }
+}
+
+fn reload(app: &mut App) {
+    if let Ok(saved) = Settings::load(&settings::home()) {
+        app.settings = saved;
+    }
+}
+
+fn change(app: &mut App, home: &Path, edit: impl FnOnce(&mut Settings), said: String) {
+    let done = Settings::load(home).and_then(|mut saved| {
+        edit(&mut saved);
+        saved.save(home)?;
+        Ok(saved)
+    });
+    match done {
+        Ok(saved) => {
+            app.settings = saved;
+            app.info(said);
+        }
+        Err(e) => app.error(format!("not saved: {e}")),
+    }
+}
+
+/// A question about the conversation that leaves no trace in it.
+fn aside(app: &mut App, question: &str) {
+    if question.is_empty() {
+        return app.error("/btw QUESTION");
+    }
+    // The transcript as text: the model's own context is busy while a turn runs.
+    let mut about = String::new();
+    for entry in &app.entries {
+        match entry {
+            Entry::User(t) => about.push_str(&format!("User: {t}\n")),
+            Entry::Assistant(t) => about.push_str(&format!("Assistant: {t}\n")),
+            Entry::Tool { title, .. } => about.push_str(&format!("(ran {title})\n")),
+            _ => {}
+        }
+    }
+    let skip = about.chars().count().saturating_sub(12_000);
+    let about: String = about.chars().skip(skip).collect();
+    let ask = [
+        ChatMessage::system("Answer the side question about the conversation below, briefly. You cannot act."),
+        ChatMessage::user(format!("Conversation so far:\n{about}\nSide question: {question}")),
+    ];
+    app.info(format!("btw: {question}"));
+    let (provider, tx) = (app.aside.clone(), app.tx.clone());
+    tokio::spawn(async move {
+        let message = match provider.chat(&ask, &[], Default::default()).await {
+            Ok(answer) => Msg::Info(format!("btw → {}", answer.text.trim())),
+            Err(e) => Msg::Error(format!("btw failed: {e}")),
+        };
+        let _ = tx.send(message);
+    });
+}
+
+fn tag(app: &mut App, label: &str) {
+    match label {
+        "" => app.info(if app.label.is_empty() {
+            "/tag LABEL · /tag clear".to_string()
+        } else {
+            format!("Label: {}", app.label)
+        }),
+        "clear" => {
+            app.title = app.title.trim_start_matches(&format!("[{}] ", app.label)).to_string();
+            app.label.clear();
+            app.save_front();
+            app.info("Label removed.");
+        }
+        _ => {
+            let plain = app.title.trim_start_matches(&format!("[{}] ", app.label)).to_string();
+            app.label = label.chars().take(20).collect();
+            app.title = format!("[{}] {plain}", app.label);
+            app.save_front();
+            app.info(format!("Labelled [{}].", app.label));
+        }
+    }
+}
+
+fn color(app: &mut App, name: &str) {
+    let name = name.to_lowercase();
+    if name == "clear" {
+        app.color = None;
+        return app.info("Colour removed.");
+    }
+    match COLORS.iter().position(|c| *c == name) {
+        Some(at) => {
+            app.color = Some(at);
+            app.info(format!("This tab is {name}."));
+        }
+        None => app.error(format!("/color {} | clear", COLORS.join(" | "))),
+    }
+}
+
+fn pull_request(app: &mut App, base: &str) {
+    let target = if base.is_empty() { "the repository's default branch".to_string() } else { format!("'{base}'") };
+    let briefing = format!(
+        "Open a pull request for the current branch against {target}. Steps: (1) git status and git log/diff \
+         against the base, to understand the change; if there are uncommitted changes, tell me and stop — do not \
+         commit for me. (2) Write a short title and a description (what changed, why, how it was tested). (3) Push \
+         the branch if it is not on the remote, then run `gh pr create --title ... --body ...`. If `gh` is missing \
+         or not logged in, say so and give me the title and description to paste. Report the pull request URL."
+    );
+    app.ask_agent(briefing, format!("/pr {base}").trim_end().to_string());
+}
+
+/// The markdown files whose first line declares them living documents.
+fn living_documents(folder: &Path, depth: usize, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let kind = entry.file_type();
+        if kind.as_ref().is_ok_and(|k| k.is_dir()) {
+            if depth < 4 && !name.starts_with('.') && !matches!(name.as_str(), "node_modules" | "target" | "bin" | "obj") {
+                living_documents(&path, depth + 1, found);
+            }
+        } else if name.ends_with(".md")
+            && std::fs::read_to_string(&path).is_ok_and(|t| t.trim_start_matches('\u{feff}').starts_with("# MAGIC DOC:"))
+        {
+            found.push(path);
+        }
+    }
+}
+
+fn magic_docs(app: &mut App, argument: &str) {
+    let mut found = Vec::new();
+    living_documents(&app.root, 0, &mut found);
+    let names: Vec<String> = found.iter().map(|p| p.strip_prefix(&app.root).unwrap_or(p).display().to_string()).collect();
+    if names.is_empty() {
+        return app.info("No living document: a markdown file starting with '# MAGIC DOC: title' is one.");
+    }
+    if argument != "update" {
+        return app.info(format!("Living documents:\n  {}\n/magicdocs update refreshes them.", names.join("\n  ")));
+    }
+    app.ask_agent(
+        format!(
+            "Bring these living documents up to date with the code as it is now: {}. Keep each one's first line \
+             and purpose, change only what is wrong or missing, and be brief.",
+            names.join(", ")
+        ),
+        "/magicdocs update".into(),
+    );
+}
+
+fn sessions(app: &mut App, rest: &[&str]) {
+    match rest {
+        [] => crate::commands::run(app, "/resume"),
+        ["new"] => crate::commands::run(app, "/tab"),
+        ["resume", which] | [which] if which.parse::<usize>().is_ok() => crate::commands::run(app, &format!("/resume {which}")),
+        ["all"] => match app.sessions.as_ref().map(|s| s.all()) {
+            Some(Ok(all)) if !all.is_empty() => {
+                let lines: Vec<String> = all.iter().take(30).map(|(folder, s)| format!("  {}  {}  ({folder})", s.when, s.title)).collect();
+                app.info(lines.join("\n"));
+            }
+            Some(Err(e)) => app.error(e),
+            _ => app.info("No saved conversation."),
+        },
+        ["delete", which] => {
+            let done = app.sessions.as_ref().ok_or_else(|| "Sessions are not available.".to_string()).and_then(|store| {
+                let found = store.list(&app.root)?;
+                let at = which.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+                let session = at.and_then(|n| found.get(n)).ok_or("no such number: /sessions lists them")?;
+                store.delete(&session.id)?;
+                Ok((session.id.clone(), session.title.clone()))
+            });
+            match done {
+                Ok((id, title)) => {
+                    // An open tab must not bring it back at its next save as if nothing happened.
+                    for chat in app.chats.iter_mut().filter(|c| c.session.as_deref() == Some(id.as_str())) {
+                        chat.session = None;
+                    }
+                    app.info(format!("Deleted: {title}"));
+                }
+                Err(e) => app.error(e),
+            }
+        }
+        ["export"] | ["export", _] => crate::commands::run(app, &format!("/export {}", rest.get(1).unwrap_or(&""))),
+        _ => app.error("/sessions [new | resume N | all | delete N | export [FILE]]"),
+    }
+}
+
+fn rewind(app: &mut App) {
+    if app.agent.is_none() {
+        return app.error("A turn is running: stop it first (Esc).");
+    }
+    match app.checkpoints.revert() {
+        Ok(done) => {
+            let said = done.join("\n  ");
+            if let Some(agent) = app.agent.as_mut() {
+                agent.note(format!("I took back the file changes of your last turn that made any:\n  {said}"));
+            }
+            app.info(format!("Taken back:\n  {said}\nWhat the shell changed is not covered."));
+        }
+        Err(e) => app.info(format!("Nothing to rewind: {e}.")),
+    }
+}
+
+/// Sends what a turn most likely wants next: to verify a change, or to look into a failure.
+fn next(app: &mut App) {
+    let from = app.entries.iter().rposition(|e| matches!(e, Entry::User(_))).unwrap_or(0);
+    let tools: Vec<(&str, Option<bool>)> = app.entries[from..]
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Tool { name, ok, .. } => Some((name.as_str(), *ok)),
+            _ => None,
+        })
+        .collect();
+    let changed = tools.iter().any(|(n, _)| matches!(*n, "file_write" | "file_replace" | "delete_file" | "rename_file"));
+    let suggestion = if tools.iter().any(|(_, ok)| *ok == Some(false)) {
+        "Look into why that step failed and fix it."
+    } else if changed {
+        "Run the tests and check that the change works."
+    } else {
+        return app.info("No suggestion right now.");
+    };
+    app.ask_agent(suggestion.into(), suggestion.into());
+}
+
+/// Hands a path to the system to open. Programs are refused: opening one would run it.
+fn open(app: &mut App, argument: &str) {
+    let path = app.root.join(if argument.is_empty() { "." } else { argument });
+    let runs = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["exe", "bat", "cmd", "com", "ps1", "vbs", "js", "wsf", "msi", "scr", "lnk", "sh", "jar", "reg", "hta"]
+            .contains(&e.to_lowercase().as_str())
+    });
+    if !path.exists() {
+        return app.error(format!("Nothing there: {}", path.display()));
+    }
+    if runs {
+        return app.error("That would run a program: use /shell for it.");
+    }
+    let opener = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    match Command::new(opener).arg(&path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        Ok(_) => app.info(format!("Opened {}", path.display())),
+        Err(e) => app.error(format!("{opener}: {e}")),
+    }
+}
+
+/// The editors with a command line, as found on PATH.
+fn editors() -> Vec<(&'static str, PathBuf)> {
+    let folders: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    ["code", "cursor", "windsurf", "zed", "idea", "rider"]
+        .into_iter()
+        .filter_map(|name| {
+            let names = if cfg!(windows) { vec![format!("{name}.cmd"), format!("{name}.exe")] } else { vec![name.to_string()] };
+            folders.iter().flat_map(|f| names.iter().map(move |n| f.join(n))).find(|p| p.is_file()).map(|p| (name, p))
+        })
+        .collect()
+}
+
+fn ide(app: &mut App, rest: &[&str]) {
+    let found = editors();
+    match rest {
+        ["open", target] => {
+            let Some((name, program)) = found.first() else {
+                return app.error("No editor with a command line was found on PATH.");
+            };
+            let (file, line) = match target.rsplit_once(':') {
+                Some((file, line)) if line.parse::<u32>().is_ok() => (file, Some(line)),
+                _ => (*target, None),
+            };
+            let path = app.root.join(file);
+            if !path.is_file() {
+                return app.error(format!("No such file: {}", path.display()));
+            }
+            let mut command = Command::new(program);
+            match line {
+                Some(line) if matches!(*name, "code" | "cursor" | "windsurf") => {
+                    command.arg("-g").arg(format!("{}:{line}", path.display()));
+                }
+                Some(line) if *name == "zed" => {
+                    command.arg(format!("{}:{line}", path.display()));
+                }
+                Some(line) => {
+                    command.args(["--line", line]).arg(&path);
+                }
+                None => {
+                    command.arg(&path);
+                }
+            }
+            match command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+                Ok(_) => app.info(format!("Opened in {name}.")),
+                Err(e) => app.error(format!("{name}: {e}")),
+            }
+        }
+        _ if found.is_empty() => app.info("No editor with a command line was found on PATH."),
+        _ => {
+            let names: Vec<&str> = found.iter().map(|f| f.0).collect();
+            app.info(format!("Editors on PATH: {}. /ide open FILE[:LINE]", names.join(", ")));
+        }
+    }
+}
+
+fn config(app: &mut App) {
+    let home = settings::home();
+    let files = ["config.json", "mcp.json", "hooks.json", "skills", "agents", "commands", "output-styles", "memory"];
+    let mut text = format!("Settings are in {}\n", home.display());
+    for file in files {
+        let there = if home.join(file).exists() { "✓" } else { "·" };
+        text.push_str(&format!("  {there} {file}\n"));
+    }
+    text.push_str(&format!(
+        "Default provider {} · automatic update {} · /providers, /mode, /think, /privacy, /squeeze, /trust",
+        app.default_provider(),
+        if app.settings.auto_update() { "on" } else { "off" }
+    ));
+    app.info(text);
+}
+
+fn doctor(app: &mut App) {
+    let mut lines = Vec::new();
+    let mut check = |ok: bool, name: &str, why: String| {
+        lines.push(format!("  {} {name}{}", if ok { "✓" } else { "✗" }, if why.is_empty() { why } else { format!(" — {why}") }));
+    };
+    let version = |program: &str| {
+        Command::new(program)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or_default().to_string())
+    };
+    for program in ["git", "gh"] {
+        let found = version(program);
+        check(found.is_some(), program, found.unwrap_or_else(|| "not found on PATH".into()));
+    }
+    let settings = Settings::load(&settings::home());
+    check(settings.is_ok(), "config.json", settings.as_ref().err().cloned().unwrap_or_default());
+    if let Ok(settings) = &settings {
+        for (name, provider) in &settings.providers {
+            let opened = provider.config(name);
+            check(opened.is_ok(), &format!("key of {name}"), opened.err().unwrap_or_default());
+        }
+    }
+    check(app.sessions.is_some(), "saved conversations", String::new());
+    let routes = app.router.providers(None).len();
+    check(routes > 0, "Free Router catalog", format!("{routes} providers"));
+    check(app.shield.enabled(), "PrivacyGuard", if app.shield.enabled() { String::new() } else { "off".into() });
+    app.info(format!("Stabia {} on {}\n{}\n/providers test NAME tries one for real.", env!("CARGO_PKG_VERSION"), std::env::consts::OS, lines.join("\n")));
+}
+
+fn add_dir(app: &mut App, folder: &str) {
+    if folder.is_empty() {
+        return app.error("/add-dir FOLDER");
+    }
+    if !app.root.join(folder).is_dir() {
+        return app.error(format!("No such folder: {folder}"));
+    }
+    match app.policy.grant_rule(PermissionKind::FileRead, folder) {
+        Ok(rule) => app.info(format!("The agent may now read under {rule} without asking.")),
+        Err(e) => app.error(e),
+    }
+}
+
+fn allow(app: &mut App, rest: &[&str], argument: &str) {
+    let kind = match rest.first() {
+        Some(&"read") => PermissionKind::FileRead,
+        Some(&"write") => PermissionKind::FileWrite,
+        Some(&"shell") => PermissionKind::Shell,
+        Some(&"http") => PermissionKind::Http,
+        Some(&"tool") => PermissionKind::Tool,
+        _ => return app.error("/allow read|write|shell|http|tool WHAT"),
+    };
+    let what = argument.split_once(char::is_whitespace).map_or("", |p| p.1);
+    match app.policy.grant_rule(kind, what) {
+        Ok(rule) => app.info(format!("Allowed from now on here: {rule}")),
+        Err(e) => app.error(e),
+    }
+}
+
+/// The variables of the environment, secrets hidden.
+fn environment(app: &mut App, filter: &str) {
+    let filter = filter.to_uppercase();
+    let mut lines: Vec<String> = std::env::vars()
+        .filter(|(name, _)| filter.is_empty() || name.to_uppercase().contains(&filter))
+        .map(|(name, value)| {
+            let upper = name.to_uppercase();
+            let secret = ["KEY", "TOKEN", "SECRET", "PASS", "PWD", "CRED", "AUTH", "COOKIE", "CONNECTION"]
+                .iter()
+                .any(|w| upper.contains(w));
+            let value: String = if secret {
+                "••••••".into()
+            } else {
+                // A value can carry a credential whatever its name is.
+                app.shield.redact(&value).chars().take(100).collect()
+            };
+            format!("  {name}={value}")
+        })
+        .collect();
+    lines.sort();
+    let hidden = lines.len().saturating_sub(60);
+    lines.truncate(60);
+    if hidden > 0 {
+        lines.push(format!("  … {hidden} more: /env NAME narrows them"));
+    }
+    app.info(if lines.is_empty() { "No variable matches.".to_string() } else { lines.join("\n") });
+}
+
+pub(crate) struct Style {
+    pub name: String,
+    description: String,
+    pub prompt: String,
+}
+
+pub(crate) fn styles(folders: &[PathBuf]) -> Vec<Style> {
+    let insight = "\nBefore and after writing code, give brief educational notes on the implementation choices.";
+    let built = |name: &str, description: &str, prompt: String| Style { name: name.into(), description: description.into(), prompt };
+    let mut styles = vec![
+        built("default", "the usual concise, task-focused answers", String::new()),
+        built("explanatory", "explains choices and codebase patterns as it works", format!("Be clear and educational while staying on the task: explain why, not only what.{insight}")),
+        built("learning", "asks you to write small meaningful pieces yourself", format!("Help the user learn by doing. For a change with a design decision of 2-10 lines, set up the surrounding code, leave a clearly marked TODO(human) spot and ask the user to write it, explaining the trade-offs; then review it. Do routine code yourself.{insight}")),
+        built("concise", "the shortest answers that are still complete", "Answer in as few words as possible: no preamble, no recap, no closing offers. Code and facts only.".into()),
+    ];
+    for custom in crate::extra::custom_commands(folders) {
+        if !styles.iter().any(|s| s.name == custom.name) {
+            styles.push(built(&custom.name, &custom.description, custom.body));
+        }
+    }
+    styles
+}
+
+fn output_style(app: &mut App, name: &str) {
+    let all = styles(&[settings::home().join("output-styles")]);
+    let current = app.settings.output_style.clone().unwrap_or_else(|| "default".into());
+    if name.is_empty() {
+        let lines: Vec<String> = all
+            .iter()
+            .map(|s| format!("  {} {} — {}", if s.name == current { "▸" } else { " " }, s.name, s.description))
+            .collect();
+        return app.info(format!("{}\n/output-style NAME", lines.join("\n")));
+    }
+    match all.iter().find(|s| s.name.eq_ignore_ascii_case(name)) {
+        Some(style) => {
+            let chosen = (style.name != "default").then(|| style.name.clone());
+            let said = format!("Output style: {}. It applies to new tabs and after /clear.", style.name);
+            change(app, &settings::home(), |s| s.output_style = chosen, said);
+        }
+        None => app.error(format!("No style '{name}'.")),
+    }
+}
+
+/// Carries this conversation on in a second tab.
+fn branch(app: &mut App) {
+    let Some(agent) = &app.agent else {
+        return app.error("A turn is running: stop it first (Esc).");
+    };
+    let messages: Vec<ChatMessage> = agent.messages().iter().filter(|m| m.role != ChatRole::System).cloned().collect();
+    let (provider, model, title) = (app.provider_id.clone(), app.model.clone(), app.title.clone());
+    if let Err(e) = app.new_tab(&provider, Some(&model)) {
+        return app.error(e);
+    }
+    let entries = crate::app::entries_of(&messages);
+    if let Some(agent) = app.agent.as_mut() {
+        agent.restore(messages);
+    }
+    app.entries = entries;
+    app.title = if title.is_empty() { "branch".into() } else { format!("{title} (branch)") };
+    app.info("Branched: the first tab keeps the conversation as it was.");
+}
+
+fn status_line(app: &mut App, template: &str) {
+    match template {
+        "" => app.info(format!(
+            "Status line: {}\n/statusline TEXT with {{model}} {{provider}} {{folder}} {{branch}} {{tokens}} · /statusline default",
+            app.settings.status_line.as_deref().unwrap_or("default")
+        )),
+        "default" => change(app, &settings::home(), |s| s.status_line = None, "Status line restored.".into()),
+        _ => {
+            let text = template.to_string();
+            change(app, &settings::home(), |s| s.status_line = Some(text), "Status line set.".into());
+        }
+    }
+}
+
+fn change_folder(app: &mut App, folder: &str) {
+    if folder.is_empty() {
+        return app.info(format!("Folder: {}", app.root.display()));
+    }
+    if app.chats.iter().any(|c| c.cancel.is_some() || c.jobs.running() > 0) {
+        return app.error("Stop the running turns and background agents first.");
+    }
+    let target = app.root.join(folder);
+    let found = target.canonicalize().map(|p| {
+        // Windows' verbatim form is not what rules and sessions are keyed on.
+        let text = p.display().to_string();
+        PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+    });
+    match found {
+        Ok(path) if path.is_dir() => {
+            let before = std::mem::replace(&mut app.root, path);
+            let provider = app.provider_id.clone();
+            match app.new_tab(&provider, None) {
+                Ok(()) => app.info(format!("Now working in {}, in a new tab. The others keep their folder.", app.root.display())),
+                Err(e) => {
+                    app.root = before;
+                    app.error(e);
+                }
+            }
+        }
+        _ => app.error(format!("No such folder: {folder}")),
+    }
+}
+
+fn auto_compact(app: &mut App, rest: &[&str]) {
+    let at = match rest {
+        [] => None,
+        ["off"] => Some(None),
+        ["on"] => Some(Some(0.8)),
+        [percent] => match percent.trim_end_matches('%').parse::<u32>() {
+            Ok(p @ 30..=95) => Some(Some(f64::from(p) / 100.0)),
+            _ => return app.error("/autocompact on | off | 30-95"),
+        },
+        _ => return app.error("/autocompact on | off | 30-95"),
+    };
+    let Some(at) = at else {
+        return app.info("/autocompact on | off | PERCENT of the window at which the conversation is summarised");
+    };
+    match app.agent.as_mut() {
+        Some(agent) => {
+            agent.set_auto_compact(at);
+            app.info(at.map_or("Automatic compaction off for this tab.".to_string(), |a| {
+                format!("This tab compacts at {:.0}% of the window.", a * 100.0)
+            }));
+        }
+        None => app.error("A turn is running: stop it first (Esc)."),
+    }
+}
+
+/// The workflows kept as commands in `~/.stabia/workflows`.
+fn workflows(app: &mut App) {
+    let found = crate::extra::custom_commands(&[settings::home().join("workflows")]);
+    if found.is_empty() {
+        return app.info("No workflow yet: add NAME.md under ~/.stabia/workflows with the steps, then /NAME runs it.");
+    }
+    let lines: Vec<String> = found.iter().map(|c| format!("  /{} — {}", c.name, c.description)).collect();
+    app.info(lines.join("\n"));
+}

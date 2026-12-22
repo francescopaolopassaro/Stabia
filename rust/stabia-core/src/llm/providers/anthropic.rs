@@ -24,6 +24,8 @@ pub struct AnthropicProvider {
     pub max_tokens: u32,
     pub cache_control: bool,
     pub retry: RetryPolicy,
+    /// Extra top-level request fields, such as the thinking level.
+    pub extra_body: serde_json::Map<String, Value>,
     client: reqwest::Client,
 }
 
@@ -38,6 +40,7 @@ impl AnthropicProvider {
             max_tokens: DEFAULT_MAX_TOKENS,
             cache_control: true,
             retry: RetryPolicy::default(),
+            extra_body: Default::default(),
             client: http::client(),
         }
     }
@@ -77,6 +80,9 @@ impl AnthropicProvider {
                 .iter()
                 .map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.parameters}))
                 .collect();
+        }
+        for (key, value) in &self.extra_body {
+            body[key.as_str()] = value.clone();
         }
         body
     }

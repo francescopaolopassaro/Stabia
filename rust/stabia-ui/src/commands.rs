@@ -7,9 +7,10 @@ use stabia_core::free_router::wizard::Criteria;
 use stabia_core::llm::catalog::presets;
 use stabia_core::permissions::{EditMode, TrustState};
 
-use crate::app::{Action, Entry, provider_for, App, Mode, Msg};
+use crate::app::{Action, Entry, App, Mode, Msg};
 use crate::dock::Tab;
 use crate::extra;
+use crate::work;
 use crate::settings::{self, Provider, Settings};
 
 /// The menu shown while typing a command.
@@ -31,6 +32,12 @@ pub const MENU: &[(&str, &str)] = &[
     ("/skills", "what skills there are"),
     ("/update", "install the latest version"),
     ("/wasp", "see the entrance again"),
+    ("/think", "how hard the model thinks"),
+    ("/fast", "answer sooner"),
+    ("/stats", "tokens, models, projects, tools"),
+    ("/shell", "a terminal, or one command"),
+    ("/tasks", "background agents"),
+    ("/agents", "the sub-agent types"),
     ("/memory", "the notes kept across sessions"),
     ("/context", "what fills the context"),
     ("/status", "folder, model, mode, branch"),
@@ -78,6 +85,11 @@ Commands
   /compact                  summarise the conversation to free room
   /resume [N]               this folder's saved conversations
   /tab [PROVIDER [MODEL]] | /tab close
+  /think [LEVEL] [--save]   how hard the model thinks · /fast [off]
+  /stats [DAYS|all|clear]   tokens by model, project and tool
+  /shell [COMMAND]          a terminal; or one command, told to the agent
+  /tasks [stop|output N]    background agents
+  /agents [NAME|send NAME PROMPT|edit]
   /memory [open|forget N]   the notes kept across sessions
   /context · /status        what fills the context; folder, model, branch
   /diff [--staged] [PATH]   what changed
@@ -209,6 +221,12 @@ pub(crate) fn run(app: &mut App, line: &str) {
                 let _ = tx.send(message);
             });
         }
+        "/think" | "/effort" => work::think(app, &rest),
+        "/fast" => work::fast(app, &rest),
+        "/stats" | "/cost" | "/usage" | "/metrics" => work::stats(app, &rest),
+        "/shell" => work::shell(app, line[command.len()..].trim()),
+        "/tasks" => work::tasks(app, &rest),
+        "/agents" => work::agents(app, &rest, line),
         "/memory" => extra::memory(app, &rest),
         "/context" => extra::context(app),
         "/status" => extra::status(app),
@@ -348,15 +366,9 @@ fn model(app: &mut App, rest: &[&str]) {
         app.error("A turn is running: stop it first (Esc).");
         return;
     }
-    match provider_for(id, rest.get(1).copied(), None, &app.router, &app.settings) {
-        Ok(provider) => {
-            app.provider_name = provider.display_name().to_string();
-            app.model = provider.model_id().to_string();
-            if let Some(agent) = app.agent.as_mut() {
-                agent.swap_provider(provider);
-            }
-            app.info(format!("Now answering: {} · {}", app.provider_name, app.model));
-        }
+    let level = app.settings.providers.get(*id).and_then(|p| p.thinking.clone());
+    match app.switch_model(id, rest.get(1).copied(), level.as_deref()) {
+        Ok(()) => app.info(format!("Now answering: {} · {}", app.provider_name, app.model)),
         Err(e) => app.error(e),
     }
 }

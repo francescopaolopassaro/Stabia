@@ -284,3 +284,46 @@ async fn notes_are_kept_without_asking_and_never_hold_secrets_or_leave_their_fol
     assert!(memory.index().contains("uses-tabs — a note"));
     assert_eq!(memory.list().len(), 1);
 }
+
+#[tokio::test]
+async fn a_background_agent_answers_later_through_the_inbox() {
+    use super::background::{JobState, Jobs};
+    let job = serde_json::json!({"description": "look", "prompt": "look around", "type": "explore", "background": true});
+    let mut run = run(PermissionChoice::Once, vec![calls(&[("task", job)]), says("working on"), says("found it")]);
+    let (jobs, inbox) = (Jobs::default(), Inbox::default());
+    run.agent = run.agent.with_jobs(jobs.clone()).with_inbox(Arc::clone(&inbox));
+    send(&mut run).await;
+    assert!(tool_results(&run)[0].contains("background as #1"));
+    for _ in 0..200 {
+        if jobs.running() == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(matches!(jobs.list()[0].state, JobState::Finished(_)));
+    // The script's answers are shared, so which of the two got which is a race: the job's answer
+    // reaches the conversation either way.
+    let waiting = inbox.lock().unwrap().join("\n");
+    let said: String = run.agent.messages().iter().map(|m| m.content.as_str()).collect();
+    assert!(waiting.contains("has ended") || said.contains("has ended"), "{waiting} / {said}");
+    assert!(!jobs.stop(1), "it is already over");
+}
+
+#[tokio::test]
+async fn the_files_a_turn_changed_can_be_put_back() {
+    use super::checkpoints::Checkpoints;
+    let write = |file: &str, content: &str| serde_json::json!({"file": file, "content": content});
+    let mut run = run(
+        PermissionChoice::Once,
+        vec![calls(&[("file_write", write("a.txt", "changed")), ("file_write", write("new.txt", "made"))]), says("done")],
+    );
+    let checkpoints = Checkpoints::default();
+    run.agent = run.agent.with_checkpoints(checkpoints.clone());
+    send(&mut run).await;
+    assert_eq!(std::fs::read_to_string(run.work.join("a.txt")).unwrap(), "changed");
+    let done = checkpoints.revert().unwrap();
+    assert_eq!(done.len(), 2, "{done:?}");
+    assert_eq!(std::fs::read_to_string(run.work.join("a.txt")).unwrap(), "hello from a");
+    assert!(!run.work.join("new.txt").exists());
+    assert!(checkpoints.revert().is_err());
+}
