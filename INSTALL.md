@@ -1,0 +1,37 @@
+# Installing
+
+## Build
+
+```sh
+git clone https://github.com/francescopaolopassaro/Stabia.git
+cd Stabia/rust
+cargo install --path stabia-ui --locked
+```
+
+The program lands in Cargo's `bin` folder. To update a source build, pull and run the last command
+again. `stabia update` downloads published releases, when there are some.
+
+## A model
+
+The easiest way is `/freerouter` inside Stabia. To save a provider of your own:
+
+```sh
+stabia provider add mine --model MODEL --base-url https://host/v1 --api-key-stdin --default
+stabia provider test mine
+```
+
+`--api-key-stdin` reads the key from standard input, so it stays out of your shell history. A
+preset also works with an environment variable: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …
+
+## Where things are kept
+
+Everything is in `~/.stabia`: `config.json` (keys sealed), sessions, permissions, memory, usage,
+`mcp.json`, `hooks.json`, `skills/`, `agents/`, `commands/`, `bots.json`.
+
+## Removing
+
+```sh
+cargo uninstall stabia-ui
+```
+
+Delete `~/.stabia` to remove your data too.

@@ -12,6 +12,7 @@ name = "stabia"
 path = "src/main.rs"
 
 [dependencies]
+uuid.workspace = true
 stabia-core.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

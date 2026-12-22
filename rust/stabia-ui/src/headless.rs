@@ -7,6 +7,8 @@ use std::sync::Arc;
 use serde_json::json;
 
 use stabia_core::agents::extensions::Hooks;
+use stabia_core::browser::BrowserTool;
+use stabia_core::llm::guard::{Guard, Guarded, Tpm};
 use stabia_core::agents::{Agent, AgentEvent, AgentSink, SendOutcome};
 use stabia_core::compressor::squeeze::Squeezer;
 use stabia_core::privacy_guard::shield::{Shield, Shielded};
@@ -17,7 +19,8 @@ use stabia_core::permissions::{
     DenyAll, EditMode, PermissionGate, PermissionPolicy, PermissionRulesStore, TrustState,
 };
 
-use crate::app::{provider_for, system_prompt};
+use crate::app::{model_config, provider_for, system_prompt};
+use stabia_core::llm::catalog::ProviderKind;
 use crate::settings::{self, Settings};
 
 pub struct Headless {
@@ -55,16 +58,17 @@ impl AgentSink for Printer {
     }
 }
 
-pub async fn run(job: Headless) -> Result<bool, String> {
-    if !["text", "json", "stream-json"].contains(&job.format.as_str()) {
-        return Err("--output-format is text, json or stream-json".into());
-    }
+/// The agent both `-p` and `serve` drive, with whoever approves for it.
+pub(crate) fn build(job: &Headless, gate: Arc<PermissionGate>, sink: Arc<dyn AgentSink>) -> Result<Agent, String> {
     let root = std::env::current_dir().map_err(|e| e.to_string())?;
     let home = settings::home();
     let saved = Settings::load(&home)?;
-    let chosen = job.provider.or_else(|| saved.default_provider.clone()).unwrap_or_else(|| "free-router".into());
+    let chosen = job.provider.clone().or_else(|| saved.default_provider.clone()).unwrap_or_else(|| "free-router".into());
     let router = Arc::new(FreeRouter::open_or_recover(&home.join("freerouter"))?);
     let provider = provider_for(&chosen, job.model.as_deref(), job.base_url.as_deref(), &router, &saved)?;
+    // A model on this machine may be slow to start answering: it gets the longer watchdog.
+    let local = model_config(&chosen, job.model.as_deref(), job.base_url.as_deref(), &saved)
+        .is_ok_and(|c| matches!(c.kind, ProviderKind::Ollama | ProviderKind::Desireeia));
     let edits = match job.mode.as_deref() {
         None | Some("always-ask") => EditMode::AlwaysAsk,
         Some("accept-edits") => EditMode::AcceptEdits,
@@ -79,21 +83,24 @@ pub async fn run(job: Headless) -> Result<bool, String> {
     let mut tools = ToolRegistry::new(root.clone());
     register_builtins(&mut tools);
     let shield = Arc::new(Shield::open(&home)?);
-    let provider = Arc::new(Shielded::new(provider, shield));
-    let mut agent = Agent::new(
-        provider,
-        tools,
-        policy,
-        Arc::new(PermissionGate::new(DenyAll)),
-        Arc::new(Printer(job.format == "stream-json")),
-        system_prompt(&root, trusted),
-    )
-    .with_max_turns(job.max_turns)
-    .with_hooks(Hooks::load(&home)?)
-    .with_memory(stabia_core::agents::memory::Memory::new(&settings::home(), &root))
-    .with_squeezer(Arc::new(Squeezer::open(&home)?))
-    .with_mcp(home.join("mcp.json"));
-    let result = agent.send(job.prompt, Default::default()).await.map_err(|e| e.to_string())?;
+    let guard = Arc::new(Guard { tpm: Tpm::load(home.join("tpm.json")), ..Default::default() });
+    let provider = Arc::new(Guarded::new(Arc::new(Shielded::new(provider, shield)), guard, local));
+    Ok(Agent::new(provider, tools, policy, gate, sink, system_prompt(&root, trusted))
+        .with_max_turns(job.max_turns)
+        .with_hooks(Hooks::load(&home)?)
+        .with_memory(stabia_core::agents::memory::Memory::new(&home, &root))
+        .with_browser(BrowserTool::default())
+        .with_squeezer(Arc::new(Squeezer::open(&home)?))
+        .with_mcp(home.join("mcp.json")))
+}
+
+pub async fn run(job: Headless) -> Result<bool, String> {
+    if !["text", "json", "stream-json"].contains(&job.format.as_str()) {
+        return Err("--output-format is text, json or stream-json".into());
+    }
+    let printer = Arc::new(Printer(job.format == "stream-json"));
+    let mut agent = build(&job, Arc::new(PermissionGate::new(DenyAll)), printer)?;
+    let result = agent.send(job.prompt.clone(), Default::default()).await.map_err(|e| e.to_string())?;
     let usage = agent.usage();
     match job.format.as_str() {
         "text" => println!("{}", result.text),

@@ -31,6 +31,8 @@ pub const MENU: &[(&str, &str)] = &[
     ("/export", "save the conversation as markdown"),
     ("/mouse", "on or off"),
     ("/skills", "installed skills and the market"),
+    ("/browser", "the real browser the agent drives"),
+    ("/remote", "control from another program"),
     ("/mcp", "MCP servers"),
     ("/hooks", "commands run around tools"),
     ("/update", "install the latest version"),
@@ -115,6 +117,8 @@ Commands
   /mouse on | off           off to select text freely
   /skills [market|install|remove|repos]
   /mcp [add|remove|reload] · /hooks [edit]
+  /browser [close]          the real browser the agent tests pages with
+  /remote [on|off]          accept `stabia send` from this machine
   /compact                  summarise the conversation to free room
   /resume [N]               this folder's saved conversations
   /tab [PROVIDER [MODEL]] | /tab close
@@ -285,6 +289,38 @@ pub(crate) fn run(app: &mut App, line: &str) {
         "/rename" => extra::rename(app, line[command.len()..].trim()),
         "/commands" => extra::list_custom(app),
         "/version" | "/about" => app.info(format!("Stabia {}", env!("CARGO_PKG_VERSION"))),
+        "/browser" if first == "close" => {
+            let browser = app.browser.clone();
+            tokio::spawn(async move { browser.close().await });
+            app.info("Browser closed.");
+        }
+        "/browser" => {
+            let found: Vec<&str> = stabia_core::browser::cdp::installed().iter().map(|b| b.0).collect();
+            let found = if found.is_empty() { "none found".to_string() } else { found.join(", ") };
+            app.info(format!(
+                "The agent drives a real browser to test and debug pages: ask it in words.\nInstalled: {found} · /browser close"
+            ));
+        }
+        "/remote" => match first.as_str() {
+            "on" => match crate::remote::listen(&settings::home(), app.tx.clone()) {
+                Ok(listening) => {
+                    app.info(format!(
+                        "Listening on 127.0.0.1:{}. From another terminal: stabia send \"TEXT\". Approvals stay here.",
+                        listening.port
+                    ));
+                    app.remote = Some(listening);
+                }
+                Err(e) => app.error(e),
+            },
+            "off" => {
+                app.remote = None;
+                app.info("Remote control off.");
+            }
+            _ => app.info(match &app.remote {
+                Some(l) => format!("Remote control on, port {}. /remote off", l.port),
+                None => "Remote control off. /remote on lets `stabia send` reach this window.".to_string(),
+            }),
+        },
         _ if market::run(app, &command, &rest) => {}
         _ if orchestra::run(app, &command, &rest, line[command.len()..].trim()) => {}
         _ if admin::run(app, &command, &rest, line[command.len()..].trim()) => {}

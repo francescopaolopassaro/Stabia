@@ -378,10 +378,18 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
         EditMode::Plan => ("⏸ plan mode on (shift+tab to cycle)", SKY),
         EditMode::Auto => ("⏵⏵ auto mode on (shift+tab to cycle)", YELLOW),
     };
-    let trust = match app.policy.trust() {
-        TrustState::Trusted => "",
-        _ => "not trusted · ",
+    let mut trust = match app.policy.trust() {
+        TrustState::Trusted => String::new(),
+        _ => "not trusted · ".to_string(),
     };
+    // What is going on beside the conversation.
+    let workers = app.jobs.running();
+    if workers > 0 {
+        trust.push_str(&format!("❋ {workers} working · "));
+    }
+    if app.remote.is_some() {
+        trust.push_str("⇄ remote · ");
+    }
     let right = match &app.settings.status_line {
         Some(template) => {
             let folder = app.root.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());

@@ -29,7 +29,8 @@ impl Checkpoints {
     /// Keeps what `tool` is about to change.
     pub(crate) fn before(&self, root: &Path, tool: &str, arguments: &Value) {
         let keys: &[&str] = match tool {
-            "file_write" | "file_replace" | "delete_file" => &["file"],
+            "file_write" | "file_replace" => &["file"],
+            "delete_file" => &["path"],
             "rename_file" => &["source", "destination"],
             _ => return,
         };

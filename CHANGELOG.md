@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A real browser for the agent: navigate, click, type, console, network, screenshots.
+- Control from outside: `stabia serve`, `/remote` with `stabia send`.
+- Skill market, `/mcp`, `/hooks`.
 - Teams and swarms: a shared task board, named workers that write to each other, `/swarm`, `/team`.
 - Bots: ready-made workers with their own folder and memory; run one, swarm several, split a document.
 - Rate limit per provider (`/tpm`), watchdog on every request, patient retries.

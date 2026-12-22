@@ -24,6 +24,8 @@ use stabia_core::agents::types::agent_types;
 use stabia_core::llm::thinking;
 use stabia_core::llm::guard::{Guard, Guarded, Tpm};
 use stabia_core::agents::team::Board;
+use stabia_core::browser::BrowserTool;
+use crate::remote;
 use crate::{admin, usage, work};
 use stabia_core::agents::{Agent, AgentEvent, AgentSink, SendOutcome, SendResult, Inbox};
 use stabia_core::compressor::squeeze::{CodeMode, Squeezer, TERSE};
@@ -65,6 +67,8 @@ pub struct Options {
 pub(crate) enum Msg {
     /// A `/shell` command ended: tab, command, status, output.
     Shell(u64, String, String, String),
+    /// Text from `stabia send`, and where to say what became of it.
+    Remote(String, oneshot::Sender<Result<String, String>>),
     Agent(u64, AgentEvent),
     Ask(u64, PermissionRequest, bool, oneshot::Sender<PermissionChoice>),
     /// The agent wants to be told something.
@@ -293,6 +297,7 @@ pub(crate) struct Chat {
     pub jobs: Jobs,
     pub checkpoints: Checkpoints,
     pub board: Board,
+    pub browser: BrowserTool,
     /// Set with `/tag` and `/color`.
     pub label: String,
     pub color: Option<usize>,
@@ -482,6 +487,8 @@ pub(crate) struct App {
     pub mouse: bool,
     /// The rate limit and watchdog every tab shares.
     pub guard: Arc<Guard>,
+    /// Set by `/remote on`.
+    pub remote: Option<remote::Listening>,
     /// `/shell` asked for a terminal.
     pub shell_requested: bool,
     /// A wizard or `/freerouter` task is running.
@@ -633,6 +640,7 @@ impl App {
         // Everything that goes to a model passes through the shield.
         let provider = self.wrapped(provider_id, provider);
         let board = Board::default();
+        let browser = BrowserTool::default();
         let aside = Arc::clone(&provider);
         let (jobs, checkpoints) = (Jobs::default(), Checkpoints::default());
         let mut prompt = system_prompt(&self.root, trusted);
@@ -663,6 +671,7 @@ impl App {
         .with_jobs(jobs.clone())
         .with_checkpoints(checkpoints.clone())
         .with_board(board.clone())
+        .with_browser(browser.clone())
         .with_agent_types(agent_types(&work::type_folders(&self.root, trusted)))
         .with_memory(Memory::new(&home, &self.root));
         if !cfg!(test) {
@@ -693,6 +702,7 @@ impl App {
             jobs,
             checkpoints,
             board,
+            browser,
             label: String::new(),
             color: None,
             ledger: (!cfg!(test)).then(|| (home.join("usage.jsonl"), self.root.display().to_string())),
@@ -760,6 +770,31 @@ impl App {
             Some(id) => self.info(format!("Started {name} (#{id}): /swarm shows the workers.")),
             None => self.error(format!("No agent type '{kind}'.")),
         }
+    }
+
+    /// A prompt or a command from another program, for the tab in front.
+    fn from_outside(&mut self, text: &str) -> Result<String, String> {
+        let text = text.trim();
+        let Some(word) = text.split_whitespace().next() else {
+            return Err("nothing to send".into());
+        };
+        if !text.starts_with('/') {
+            self.ask_agent(text.to_string(), format!("(remote) {text}"));
+            return Ok("sent: what it does, and what it asks, is on the screen".into());
+        }
+        if !remote::ALLOWED.contains(&word.to_lowercase().as_str()) {
+            return Err(format!("{word} can only be typed at the screen"));
+        }
+        let before = self.entries.len();
+        commands::run(self, text);
+        let said: Vec<String> = self.entries[before.min(self.entries.len())..]
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Info(t) | Entry::Error(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect();
+        Ok(if said.is_empty() { "done".into() } else { said.join("\n") })
     }
 
     /// Takes up what reached an idle tab's inbox.
@@ -922,6 +957,9 @@ impl App {
                         self.run_waiting(at);
                     }
                 }
+            }
+            Msg::Remote(text, reply) => {
+                let _ = reply.send(self.from_outside(&text));
             }
             Msg::Shell(id, command, status, output) => {
                 let Some(at) = self.chats.iter().position(|c| c.id == id) else {
@@ -1452,6 +1490,7 @@ impl App {
                 tpm: if cfg!(test) { Tpm::default() } else { Tpm::load(settings::home().join("tpm.json")) },
                 ..Default::default()
             }),
+            remote: None,
             shell_requested: false,
             working: false,
             started: Instant::now(),
@@ -1556,6 +1595,10 @@ pub async fn run(options: Options) -> anyhow::Result<()> {
             events = EventStream::new();
         }
     };
+    app.remote = None;
+    for chat in &app.chats {
+        chat.browser.close().await;
+    }
     for chat in &app.chats {
         if let Some(cancel) = &chat.cancel {
             cancel.cancel();
@@ -1781,7 +1824,7 @@ mod tests {
         let (mut app, _rx) = app();
         for command in [
             "/tpm", "/watchdog", "/bots templates", "/swarm", "/mode agent single", "/keybindings", "/release-notes",
-            "/env PATH", "/magicdocs", "/skills", "/mcp edit", "/hooks edit", "/autocompact 60", "/next", "/rewind", "/tag", "/color blue", "/terminal-setup",
+            "/env PATH", "/browser", "/remote", "/magicdocs", "/skills", "/mcp edit", "/hooks edit", "/autocompact 60", "/next", "/rewind", "/tag", "/color blue", "/terminal-setup",
         ] {
             let before = app.entries.len();
             commands::run(&mut app, command);

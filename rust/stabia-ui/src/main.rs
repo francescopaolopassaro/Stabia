@@ -44,6 +44,10 @@ enum Command {
     Provider(ProviderCommand),
     /// Install the latest released version
     Update,
+    /// Be driven by another program: JSON lines on standard input and output
+    Serve,
+    /// Send a prompt or command to the open interface (after /remote on there)
+    Send { text: Vec<String> },
 }
 
 #[derive(Subcommand)]
@@ -100,6 +104,22 @@ async fn main() -> anyhow::Result<()> {
                 None => println!("This is the latest version."),
             }
             return Ok(());
+        }
+        Some(Command::Send { text }) => {
+            println!("{}", stabia_ui::send_remote(&text.join(" ")).await.map_err(anyhow::Error::msg)?);
+            return Ok(());
+        }
+        Some(Command::Serve) => {
+            let job = stabia_ui::Headless {
+                prompt: String::new(),
+                provider: args.provider,
+                model: args.model,
+                base_url: args.base_url,
+                format: "stream-json".into(),
+                mode: args.permission_mode,
+                max_turns: args.max_turns,
+            };
+            return stabia_ui::serve(job).await.map_err(anyhow::Error::msg);
         }
         None => {}
     }

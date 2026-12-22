@@ -347,3 +347,48 @@ async fn a_team_shares_a_board_and_a_worker_can_write_to_the_lead() {
     assert!(results[2].contains("no running worker"));
     assert_eq!(board.view().1.len(), 2);
 }
+
+#[tokio::test]
+async fn a_deleted_file_comes_back_too() {
+    use super::checkpoints::Checkpoints;
+    let mut run = run(PermissionChoice::Once, vec![calls(&[("delete_file", serde_json::json!({"path": "a.txt"}))]), says("done")]);
+    let checkpoints = Checkpoints::default();
+    run.agent = run.agent.with_checkpoints(checkpoints.clone());
+    send(&mut run).await;
+    assert!(!run.work.join("a.txt").exists(), "{:?}", tool_results(&run));
+    checkpoints.revert().unwrap();
+    assert!(run.work.join("a.txt").exists());
+}
+
+/// A real browser, when one is installed: `cargo test -- --ignored browser`.
+#[tokio::test]
+#[ignore = "starts a real browser"]
+async fn a_browser_reads_and_drives_a_page() {
+    use crate::browser::{BrowserTool, Guardrail};
+    struct Yes;
+    #[async_trait::async_trait]
+    impl Guardrail for Yes {
+        async fn url(&self, _: &str) -> bool {
+            true
+        }
+        async fn act(&self, _: &str) -> bool {
+            true
+        }
+    }
+    let browser = BrowserTool::default();
+    let work = std::env::temp_dir().join(format!("stabia-browser-test-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    let page = "data:text/html,<title>T</title><input placeholder=Name><button onclick=\"console.log('hi '+document.querySelector('input').value)\">Go</button>";
+    let call = |action: &str, args: &str| serde_json::json!({"action": action, "args": args});
+    let mut said = Vec::new();
+    for (action, args) in [("open", page), ("read", ""), ("fill", "ref_1 Ada"), ("click", "ref_2"), ("console", ""), ("screenshot", "")] {
+        let (ok, text) = browser.call(&call(action, args), &work, &work, &Yes).await;
+        assert!(ok, "{action}: {text}");
+        said.push(text);
+    }
+    browser.close().await;
+    assert!(said[0].contains("title: T"), "{}", said[0]);
+    assert!(said[1].contains("ref_1 textbox") && said[1].contains("ref_2 button"), "{}", said[1]);
+    assert!(said[4].contains("hi Ada"), "{}", said[4]);
+    let _ = std::fs::remove_dir_all(work);
+}

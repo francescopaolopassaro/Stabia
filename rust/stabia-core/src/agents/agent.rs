@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::background::{JobState, Jobs};
 use super::checkpoints::Checkpoints;
+use crate::browser::{BrowserTool, Guardrail};
 use super::team::Board;
 use super::extensions::{mcp_tools, Hooks, Host};
 use super::types::{agent_types, AgentType};
@@ -48,6 +49,7 @@ const TEAM_CREATE: &str = "team_create";
 const TEAM_TASK: &str = "team_task";
 const TEAM_DELETE: &str = "team_delete";
 const SEND: &str = "agent_send";
+const BROWSER: &str = "browser";
 const MEMORY: &str = "memory";
 const SUB_AGENT_TURNS: usize = 30;
 
@@ -130,6 +132,8 @@ pub struct Agent {
     checkpoints: Checkpoints,
     types: Vec<AgentType>,
     board: Board,
+    /// The browser, when this agent has one.
+    browser: Option<BrowserTool>,
     /// What the team calls this agent: "lead", or a worker's name.
     name: String,
     /// A worker's way back to the conversation, and to its mates.
@@ -147,6 +151,29 @@ impl AgentSink for Quiet {
         if !matches!(event, AgentEvent::Text(_) | AgentEvent::Thinking(_) | AgentEvent::Tasks(_) | AgentEvent::Compacted) {
             self.0.event(event);
         }
+    }
+}
+
+impl Agent {
+    async fn allowed(&self, tool: &str, mut args: Value) -> bool {
+        for request in self.policy.requests_for(tool, &mut args) {
+            if let PermissionOutcome::Denied(_) = self.gate.check(&self.policy, &request).await {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// The browser asks the same way the tools do.
+#[async_trait::async_trait]
+impl Guardrail for Agent {
+    async fn url(&self, url: &str) -> bool {
+        self.allowed("http_get", serde_json::json!({"url": url})).await
+    }
+
+    async fn act(&self, what: &str) -> bool {
+        self.allowed("shell_execute", serde_json::json!({"command": what})).await
     }
 }
 
@@ -255,6 +282,7 @@ impl Agent {
             checkpoints: Checkpoints::default(),
             types: agent_types(&[]),
             board: Board::default(),
+            browser: None,
             name: "lead".into(),
             lead: Inbox::default(),
             team: None,
@@ -286,6 +314,12 @@ impl Agent {
 
     pub fn with_agent_types(mut self, types: Vec<AgentType>) -> Self {
         self.types = types;
+        self
+    }
+
+    /// Gives the agent a real browser.
+    pub fn with_browser(mut self, browser: BrowserTool) -> Self {
+        self.browser = Some(browser);
         self
     }
 
@@ -439,6 +473,17 @@ impl Agent {
             .collect();
         // A stable order keeps the provider's prompt cache usable.
         definitions.push(todo_definition());
+        if self.browser.is_some() {
+            definitions.push(own_definition(
+                BROWSER,
+                crate::browser::DESCRIPTION,
+                serde_json::json!({
+                    "action": {"type": "string"},
+                    "args": {"type": "string", "description": "URL, ref_N, selector, script or text"}
+                }),
+                &["action"],
+            ));
+        }
         if self.memory.is_some() {
             definitions.push(own_definition(
                 MEMORY,
@@ -787,6 +832,10 @@ impl Agent {
             SEND if in_team => return outcome(self.send_message(&call.arguments)),
             _ => {}
         }
+        if let (BROWSER, Some(browser)) = (call.name.as_str(), &self.browser) {
+            let home = dirs::home_dir().unwrap_or_default().join(".stabia");
+            return browser.call(&call.arguments, self.policy.root(), &home, self).await;
+        }
         if call.name == TASK && self.delegates {
             return self.run_task(&call.arguments).await;
         }
@@ -962,6 +1011,8 @@ impl Agent {
         .with_checkpoints(self.checkpoints.clone());
         child.delegates = false;
         child.board = self.board.clone();
+        // A type limited to some tools has no browser.
+        child.browser = self.browser.clone().filter(|_| kind.tools.is_none());
         child.memory = self.memory.clone();
         child.squeezer = self.squeezer.clone();
         child
