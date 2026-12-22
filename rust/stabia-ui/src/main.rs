@@ -235,6 +235,11 @@ async fn provider(command: ProviderCommand) -> Result<String, String> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // The process of one native plugin: nothing else of Stabia starts in it.
+    if let Some(library) = std::env::args().nth(1).filter(|a| a == stabia_core::plugins::HOST_ARGUMENT).and_then(|_| std::env::args().nth(2)) {
+        let input = std::io::stdin().lock();
+        return stabia_core::plugins::serve(library.as_ref(), input, Box::new(std::io::stdout())).map_err(anyhow::Error::msg);
+    }
     let mut args = Args::parse();
     if args.background {
         return in_background();

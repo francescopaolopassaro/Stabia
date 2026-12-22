@@ -84,6 +84,8 @@ pub(crate) enum Msg {
     Shell(u64, String, String, String),
     /// A git command that talked to a server is over.
     Git(Result<String, String>),
+    /// What a native plugin of a tab said on its own.
+    Plugin(u64, stabia_core::plugins::Said),
     /// From work away from the screen: tab, what to say.
     Note(u64, Result<String, String>),
     /// Text from `stabia send`, and where to say what became of it.
@@ -355,6 +357,7 @@ pub(crate) struct Chat {
     pub jobs: Jobs,
     /// Its commands left running.
     pub shells: stabia_core::agents::shells::Shells,
+    pub native: Option<Arc<stabia_core::plugins::NativePlugins>>,
     pub checkpoints: Checkpoints,
     pub board: Board,
     pub browser: BrowserTool,
@@ -649,6 +652,21 @@ pub(crate) fn window_for(provider: &str, router: &FreeRouter) -> u64 {
     }
 }
 
+/// The native plugins of the user, run by this same program; what they say goes to `tab`.
+pub(crate) fn native_plugins(root: &std::path::Path, tab: Option<(mpsc::UnboundedSender<Msg>, u64)>) -> Option<Arc<stabia_core::plugins::NativePlugins>> {
+    let found = stabia_core::plugins::find(&settings::home(), &crate::overrides::get().plugin_dirs);
+    let host = std::env::current_exe().ok().filter(|_| !found.is_empty() && !cfg!(test))?;
+    let (said, mut saying) = mpsc::unbounded_channel();
+    if let Some((tx, chat)) = tab {
+        tokio::spawn(async move {
+            while let Some(said) = saying.recv().await {
+                let _ = tx.send(Msg::Plugin(chat, said));
+            }
+        });
+    }
+    Some(Arc::new(stabia_core::plugins::NativePlugins::new(host, root.to_path_buf(), found, said)))
+}
+
 /// The advisor of the settings, its providers built by `provider`.
 pub(crate) fn advisor(
     settings: &crate::settings::AdvisorSettings,
@@ -858,6 +876,10 @@ impl App {
         if let Some(problem) = &problem {
             stats.log(problem);
         }
+        let native = native_plugins(&self.root, Some((self.tx.clone(), id)));
+        if let Some(native) = &native {
+            agent = agent.with_native(Arc::clone(native));
+        }
         let shells = agent.shells();
         Chat {
             id,
@@ -880,6 +902,7 @@ impl App {
             aside,
             jobs,
             shells,
+            native,
             checkpoints,
             board,
             browser,
@@ -1229,6 +1252,7 @@ impl App {
                     Err(e) => self.error(e),
                 },
             },
+            Msg::Plugin(chat, said) => self.plugin_said(chat, said),
             Msg::Agent(id, event) => {
                 if let Some(at) = self.chats.iter().position(|c| c.id == id) {
                     let ended = matches!(event, AgentEvent::BackgroundDone { .. } | AgentEvent::Message { .. });
@@ -1719,6 +1743,26 @@ impl App {
         self.policy.set_edits(mode);
         if let Err(e) = self.policy.rules().set_edit_mode(self.policy.root(), mode) {
             self.error(format!("the mode could not be saved: {e}"));
+        }
+    }
+
+    fn plugin_said(&mut self, chat: u64, said: stabia_core::plugins::Said) {
+        use stabia_core::plugins::Said;
+        match said {
+            Said::Line { plugin, text } => self.info(format!("{plugin}: {text}")),
+            // Its work starts when its tab is in front and idle.
+            Said::Submit { plugin, goal } => {
+                if chat == self.id && !self.working && self.mode == Mode::Chat {
+                    self.info(format!("The plugin '{plugin}' asks for work."));
+                    self.send(goal);
+                } else if chat == self.id || self.chats.iter().any(|c| c.id == chat) {
+                    let tx = self.tx.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        let _ = tx.send(Msg::Plugin(chat, Said::Submit { plugin, goal }));
+                    });
+                }
+            }
         }
     }
 

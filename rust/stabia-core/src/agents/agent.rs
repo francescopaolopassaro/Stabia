@@ -268,6 +268,9 @@ pub struct Agent {
     /// Servers to start before the first turn.
     /// Files of MCP servers, started before the first turn.
     mcp: Vec<PathBuf>,
+    /// The native plugins, and whether their tools are still to be registered.
+    native: Option<Arc<crate::plugins::NativePlugins>>,
+    native_pending: bool,
     /// What the next compaction must keep in particular.
     focus: Option<String>,
     /// Sub-agents do not start further ones.
@@ -436,6 +439,8 @@ impl Agent {
             heard_model: None,
             kind: None,
             advisor: None,
+            native: None,
+            native_pending: false,
             advice: Default::default(),
             release: None,
             unfinished: Vec::new(),
@@ -635,6 +640,13 @@ impl Agent {
     /// The MCP servers listed in this file are started before the first turn.
     pub fn with_mcp(mut self, file: PathBuf) -> Self {
         self.mcp = vec![file];
+        self
+    }
+
+    /// The user's native plugins: each starts with the first turn, in a process of its own.
+    pub fn with_native(mut self, plugins: Arc<crate::plugins::NativePlugins>) -> Self {
+        self.native = Some(plugins);
+        self.native_pending = true;
         self
     }
 
@@ -1073,6 +1085,16 @@ impl Agent {
         for file in std::mem::take(&mut self.mcp) {
             let (found, problems) = mcp_tools(&file).await;
             found.into_iter().for_each(|tool| self.tools.register(tool));
+            problems.into_iter().for_each(|p| self.sink.event(AgentEvent::Notice(p)));
+        }
+        if let Some(native) = self.native.clone().filter(|_| std::mem::take(&mut self.native_pending)) {
+            let (found, problems) = native.tools().await;
+            for tool in found {
+                // A plugin does not take the place of a tool that is already there.
+                if self.tools.get(tool.name()).is_none() {
+                    self.tools.register(tool);
+                }
+            }
             problems.into_iter().for_each(|p| self.sink.event(AgentEvent::Notice(p)));
         }
         if let Some(config) = self.probe.take() {
@@ -1603,6 +1625,12 @@ impl Agent {
         let mut args = call.arguments.clone();
         let extra = self.all_tools && crate::tools::is_extra(&call.name);
         let mut requests = self.policy.requests_for(&call.name, &mut args);
+        if let Some(native) = &self.native {
+            // The plugin's manifest, and its gate, say what a call of its own tool asks.
+            if let Some(asked) = native.requests(&call.name, &args).await {
+                requests = asked;
+            }
+        }
         if let Some(decisions) = &self.decisions {
             for request in &mut requests {
                 let target = request.subject.clone().unwrap_or_else(|| request.display.clone());

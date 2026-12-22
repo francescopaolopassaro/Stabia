@@ -19,7 +19,7 @@ use tokio::sync::{mpsc, oneshot, OnceCell};
 
 pub use host::serve;
 
-use crate::jobs::{ExecContext, ExecutedJob, RunResult, Tool, ToolStatus};
+use crate::jobs::{ExecContext, ExecutedJob, RunResult, Tool};
 use crate::permissions::{PermissionKind, PermissionRequest};
 
 /// What the host process is called with: `stabia plugin-host LIBRARY`.
@@ -309,14 +309,12 @@ impl Tool for PluginTool {
         let result = &reply["result"];
         let mut job = ExecutedJob::pending(&self.name, args.to_string());
         if result["success"] == true {
-            job.status = ToolStatus::Completed;
-            job.output = Some(match &result["output"] {
+            job.mark_success(match &result["output"] {
                 Value::String(text) => text.clone(),
                 other => other.to_string(),
             });
         } else {
-            job.status = ToolStatus::Failed;
-            job.error = Some(result["errorMessage"].as_str().unwrap_or("the tool failed").to_string());
+            job.mark_failed(result["errorMessage"].as_str().unwrap_or("the tool failed").to_string());
         }
         Ok(RunResult::Completed(job))
     }

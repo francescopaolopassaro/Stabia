@@ -184,8 +184,12 @@ fn plugins(app: &mut App, rest: &[&str]) {
                 .iter()
                 .map(|p| format!("  {} · {} · {}", p.name, p.parts(), p.description))
                 .collect();
-            let list = if lines.is_empty() { "No plugins installed.".to_string() } else { lines.join("\n") };
-            app.info(format!("{list}\n/plugins install OWNER/REPO · remove NAME · /reload-plugins"));
+            let mut list = if lines.is_empty() { "No plugins installed.".to_string() } else { lines.join("\n") };
+            for p in stabia_core::plugins::find(&home, &[]) {
+                let state = if p.approved { "approved" } else { "not approved: it does not run" };
+                list.push_str(&format!("\n  {} · native library · {state}", p.name));
+            }
+            app.info(format!("{list}\n/plugins install OWNER/REPO · remove NAME · approve NAME · revoke NAME · /reload-plugins"));
         }
         ["install", source] => {
             let source = source.to_string();
@@ -201,10 +205,17 @@ fn plugins(app: &mut App, rest: &[&str]) {
                 let _ = tx.send(Msg::Note(chat, outcome));
             });
         }
+        [verb @ ("approve" | "revoke"), name] => match stabia_core::plugins::approve(&home, name, *verb == "approve") {
+            Ok(library) if *verb == "approve" => app.info(format!(
+                "Approved {library}. It runs your computer's code with your rights. New tabs load it; a changed file asks again."
+            )),
+            Ok(library) => app.info(format!("{library} no longer runs in new tabs.")),
+            Err(e) => app.error(e),
+        },
         ["remove", name] => match plugins::remove(&home, name) {
             Ok(()) => app.info(format!("Plugin '{name}' removed. /reload-plugins to unload it.")),
             Err(e) => app.error(e),
         },
-        _ => app.error("/plugins [list | install OWNER/REPO | remove NAME]"),
+        _ => app.error("/plugins [list | install OWNER/REPO | remove NAME | approve NAME | revoke NAME]"),
     }
 }

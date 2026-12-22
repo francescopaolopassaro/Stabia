@@ -147,6 +147,9 @@ pub(crate) fn build(job: &Headless, gate: Arc<PermissionGate>, sink: Arc<dyn Age
     if let Some(dollars) = job.max_budget {
         agent = agent.with_max_budget(dollars);
     }
+    if let Some(native) = crate::app::native_plugins(&root, None) {
+        agent = agent.with_native(native);
+    }
     // Background workers and teams work here too.
     let agent = agent.with_jobs(Jobs::default());
     Ok(overrides::apply(agent))

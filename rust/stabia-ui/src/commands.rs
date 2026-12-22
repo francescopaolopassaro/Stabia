@@ -377,6 +377,7 @@ pub(crate) fn run(app: &mut App, line: &str) {
         _ if crate::devops::run(app, &command, &rest, line[command.len()..].trim()) => {}
         _ if admin::run(app, &command, &rest, line[command.len()..].trim()) => {}
         _ if extra::prompt_command(app, &command, line[command.len()..].trim()) => {}
+        _ if native_command(app, &command, line[command.len()..].trim()) => {}
         _ => app.error(format!("Unknown command {command}: /help lists them.")),
     }
 }
@@ -765,4 +766,18 @@ pub async fn test_provider(name: &str) -> Result<String, String> {
     let started = std::time::Instant::now();
     let answer = provider.chat(&ask, &[], Default::default()).await.map_err(|e| e.to_string())?;
     Ok(format!("{} answered \"{}\" in {:.1} s", provider.model_id(), answer.text.trim(), started.elapsed().as_secs_f32()))
+}
+
+/// A command one of the native plugins adds.
+fn native_command(app: &mut App, command: &str, typed: &str) -> bool {
+    let Some(native) = app.native.clone() else { return false };
+    let (name, typed, tx, chat) = (command.trim_start_matches('/').to_string(), typed.to_string(), app.tx.clone(), app.id);
+    tokio::spawn(async move {
+        let outcome = match native.command(&name, &typed).await {
+            Some(outcome) => outcome,
+            None => Err(format!("Unknown command /{name}: /help lists them.")),
+        };
+        let _ = tx.send(crate::app::Msg::Note(chat, outcome));
+    });
+    true
 }
