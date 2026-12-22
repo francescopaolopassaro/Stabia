@@ -82,6 +82,8 @@ pub struct Options {
 pub(crate) enum Msg {
     /// A `/shell` command ended: tab, command, status, output.
     Shell(u64, String, String, String),
+    /// A git command that talked to a server is over.
+    Git(Result<String, String>),
     /// From work away from the screen: tab, what to say.
     Note(u64, Result<String, String>),
     /// Text from `stabia send`, and where to say what became of it.
@@ -562,6 +564,8 @@ pub(crate) struct App {
     pub shell_requested: bool,
     /// A file shown over the conversation; Esc closes it.
     pub viewer: Option<crate::parity::Viewer>,
+    /// The git panel, over everything; Esc closes it.
+    pub git: Option<crate::git::Panel>,
     /// The Free Router's keys, over everything; Esc closes it.
     pub router_panel: Option<crate::router_panel::RouterPanel>,
     pub status_command: crate::status::StatusCommand,
@@ -1177,6 +1181,14 @@ impl App {
 
     pub fn message(&mut self, message: Msg) {
         match message {
+            Msg::Git(said) => match self.git.as_mut() {
+                Some(panel) => panel.report(said),
+                // Closed meanwhile: the conversation is told.
+                None => match said {
+                    Ok(said) => self.info(said),
+                    Err(e) => self.error(e),
+                },
+            },
             Msg::Agent(id, event) => {
                 if let Some(at) = self.chats.iter().position(|c| c.id == id) {
                     let ended = matches!(event, AgentEvent::BackgroundDone { .. } | AgentEvent::Message { .. });
@@ -1499,7 +1511,41 @@ impl App {
         true
     }
 
+    /// The git panel over the conversation, read from the folder of the tab in front.
+    pub fn open_git(&mut self) {
+        self.dock_shown = false;
+        self.dock_focus = false;
+        self.git = Some(crate::git::Panel::open(&self.root));
+    }
+
+    fn git_key(&mut self, key: KeyEvent) {
+        use crate::git::Outcome;
+        let Some(panel) = self.git.as_mut() else { return };
+        match panel.key(key) {
+            Outcome::Stay => {}
+            Outcome::Close => self.git = None,
+            Outcome::Network(command) => {
+                let (tx, root) = (self.tx.clone(), panel.root.clone());
+                std::thread::spawn(move || {
+                    let args: Vec<&str> = command.iter().map(String::as_str).collect();
+                    let said = crate::git::repo::run(&root, &args).map(|said| {
+                        let said = said.trim();
+                        if said.is_empty() { format!("git {}: done", args[0]) } else { said.to_string() }
+                    });
+                    let _ = tx.send(Msg::Git(said));
+                });
+            }
+            Outcome::Agent(request) => {
+                self.git = None;
+                self.ask_agent(request, "/git message".to_string());
+            }
+        }
+    }
+
     fn click(&mut self, mouse: MouseEvent) {
+        if let (Some(panel), true) = (self.git.as_mut(), self.asks.is_empty() && self.intro.is_none()) {
+            return panel.mouse(mouse);
+        }
         match mouse.kind {
             MouseEventKind::ScrollUp => self.scroll += 3,
             MouseEventKind::ScrollDown => self.scroll = self.scroll.saturating_sub(3),
@@ -1749,6 +1795,9 @@ impl App {
             }
             return;
         }
+        if self.git.is_some() {
+            return self.git_key(key);
+        }
         if let Some(viewer) = self.viewer.as_mut() {
             let last = viewer.lines.len().saturating_sub(1);
             match key.code {
@@ -1865,6 +1914,7 @@ impl App {
             remote: None,
             shell_requested: false,
             viewer: None,
+            git: None,
             router_panel: None,
             status_command: Default::default(),
             working: false,

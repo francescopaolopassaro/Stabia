@@ -22,6 +22,7 @@ mod admin;
 mod orchestra;
 mod parity;
 mod paths;
+mod git;
 mod cli;
 mod local;
 mod market;

@@ -36,7 +36,7 @@ pub const MENU: &[(&str, &str)] = &[
     ("/localmodels", "model market: download and use GGUF"),
     ("/cognition", "layered memory"),
     ("/colleagues", "workers kept across sessions"),
-    ("/git", "run git here"),
+    ("/git", "git panel, or run git here"),
     ("/ops", "guided operations: servers, containers, builds"),
     ("/failover", "providers tried when one fails"),
     ("/errors", "the models' last errors"),

@@ -67,10 +67,10 @@ fn say(tx: &UnboundedSender<Msg>, outcome: Result<String, String>) {
 
 /// The user's own git line: no shell, no pager, no prompt and no editor.
 fn git(app: &mut App, argument: &str) {
-    let mut args = words(argument);
+    let args = words(argument);
     match args.first().map(String::as_str) {
         Some("help") => return app.info(GIT_HELP),
-        None => args = vec!["status".into(), "-sb".into()],
+        None => return app.open_git(),
         _ => {}
     }
     let (tx, root) = (app.tx.clone(), app.root.clone());

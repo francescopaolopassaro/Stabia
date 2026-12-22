@@ -777,6 +777,10 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     if let Some(viewer) = &app.viewer {
         viewing(frame, viewer);
     }
+    if let Some(panel) = app.git.as_mut() {
+        let area = frame.area();
+        crate::git::draw(frame, panel, area);
+    }
     if let Some(panel) = &app.router_panel {
         panel.draw(frame, &app.router);
     }
