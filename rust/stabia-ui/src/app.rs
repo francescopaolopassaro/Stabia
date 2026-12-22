@@ -26,6 +26,8 @@ use stabia_core::llm::guard::{Guard, Guarded, Tpm};
 use stabia_core::agents::team::Board;
 use stabia_core::browser::BrowserTool;
 use crate::remote;
+use crate::roles;
+use std::collections::HashMap;
 use crate::local;
 use stabia_core::agents::cognition::Cognition;
 use stabia_core::decision::Decisions;
@@ -176,12 +178,30 @@ pub(crate) struct Input {
     pub cursor: usize,
     history: Vec<String>,
     at: usize,
+    /// Large pastes, shown in the line as `[Pasted text #N +L lines]`.
+    pastes: Vec<(String, String)>,
 }
+
+/// From this size a paste is shown by its name.
+const PASTE_LINES: usize = 8;
+const PASTE_CHARS: usize = 800;
 
 impl Input {
     /// Showing a line brought back from the history.
     pub fn recalled(&self) -> bool {
         self.at < self.history.len()
+    }
+
+    /// Text pasted: a large one stands in the line as its name until it is sent.
+    pub fn paste(&mut self, text: &str) {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let lines = text.lines().count();
+        if lines < PASTE_LINES && text.chars().count() < PASTE_CHARS {
+            return self.insert(&text);
+        }
+        let name = format!("[Pasted text #{} +{lines} lines]", self.pastes.len() + 1);
+        self.insert(&name);
+        self.pastes.push((name, text));
     }
 
     pub fn insert(&mut self, text: &str) {
@@ -203,7 +223,10 @@ impl Input {
     }
 
     pub fn take(&mut self, remember: bool) -> String {
-        let text = std::mem::take(&mut self.text);
+        let mut text = std::mem::take(&mut self.text);
+        for (name, pasted) in std::mem::take(&mut self.pastes) {
+            text = text.replacen(&name, &pasted, 1);
+        }
         self.cursor = 0;
         if remember && !text.trim().is_empty() {
             self.history.push(text.clone());
@@ -731,6 +754,7 @@ impl App {
         let chat = self.chat(id, provider);
         self.chats.push(chat);
         self.active = self.chats.len() - 1;
+        self.apply_roles();
         Ok(())
     }
 
@@ -740,6 +764,31 @@ impl App {
             .is_ok_and(|c| matches!(c.kind, ProviderKind::Ollama | ProviderKind::Desireeia));
         let shielded = Arc::new(Shielded::new(provider, Arc::clone(&self.shield)));
         Arc::new(Guarded::new(shielded, Arc::clone(&self.guard), local))
+    }
+
+    /// Whether a role's choice can be built.
+    pub fn try_provider(&self, choice: &roles::Choice) -> Result<Box<dyn LlmProvider>, String> {
+        provider_for(&choice.provider, choice.model.as_deref(), None, &self.router, &self.settings)
+            .map(|p| Box::new(roles::Held(p)) as Box<dyn LlmProvider>)
+    }
+
+    /// Gives every idle agent the models of the roles, behind the same shield and watchdog.
+    pub fn apply_roles(&mut self) {
+        let saved = if cfg!(test) { Default::default() } else { roles::load(&settings::home()) };
+        let (built, problems) = roles::build(&saved, |choice| self.try_provider(choice));
+        let wrapped: HashMap<String, Arc<dyn LlmProvider>> = roles::shared(built)
+            .into_iter()
+            .map(|(role, provider)| {
+                let id = saved[&role][0].provider.clone();
+                (role, self.wrapped(&id, provider))
+            })
+            .collect();
+        for chat in &mut self.chats {
+            if let Some(agent) = chat.agent.as_mut() {
+                agent.set_roles(wrapped.clone());
+            }
+        }
+        problems.into_iter().for_each(|p| self.error(p));
     }
 
     /// Has another model, or the same at another level, answer this tab.
@@ -1375,6 +1424,15 @@ impl App {
         }
     }
 
+    /// What arrived at once. A Windows console sends a paste as keys, and its newlines would
+    /// each send a line: keys that come together with an Enter among them are a paste.
+    pub fn burst(&mut self, events: Vec<Event>) {
+        match pasted(&events) {
+            Some(text) => self.event(Event::Paste(text)),
+            None => events.into_iter().for_each(|e| self.event(e)),
+        }
+    }
+
     pub fn key(&mut self, key: KeyEvent) {
         if key.kind == KeyEventKind::Release {
             return;
@@ -1493,7 +1551,7 @@ impl App {
             Event::Key(key) => self.key(key),
             Event::Mouse(mouse) => self.click(mouse),
             Event::Paste(text) if self.asks.is_empty() && self.intro.is_none() => {
-                self.input.insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
+                self.input.paste(&text);
             }
             _ => {}
         }
@@ -1559,6 +1617,7 @@ impl App {
         };
         let first = app.chat(&chosen, provider);
         app.chats.push(first);
+        app.apply_roles();
         if options.resume_last {
             let last = app.sessions.as_ref().and_then(|s| s.list(&app.root).ok()?.into_iter().next());
             match last {
@@ -1600,6 +1659,27 @@ fn open_shell(app: &mut App) -> ratatui::DefaultTerminal {
     terminal
 }
 
+/// The text of a burst of keys that can only be a paste: several of them, with a newline before
+/// the end.
+fn pasted(events: &[Event]) -> Option<String> {
+    let mut text = String::new();
+    for event in events {
+        let Event::Key(key) = event else { return None };
+        if key.kind == KeyEventKind::Release {
+            continue;
+        }
+        let held = key.modifiers.contains(KeyModifiers::CONTROL) && !key.modifiers.contains(KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Char(c) if !held => text.push(c),
+            KeyCode::Enter => text.push('\n'),
+            KeyCode::Tab => text.push_str("    "),
+            _ => return None,
+        }
+    }
+    let inside = text.trim_end_matches('\n').contains('\n');
+    (text.chars().count() >= 3 && inside || text.chars().count() >= PASTE_CHARS).then_some(text)
+}
+
 pub async fn run(options: Options) -> anyhow::Result<()> {
     let (mut app, mut rx) = App::new(&options)?;
     let updates = app.router.start_auto_update();
@@ -1630,7 +1710,18 @@ pub async fn run(options: Options) -> anyhow::Result<()> {
         }
         tokio::select! {
             event = events.next() => match event {
-                Some(Ok(event)) => app.event(event),
+                Some(Ok(event)) => {
+                    let mut together = vec![event];
+                    // What is already on its way, as the rest of a paste is.
+                    while together.len() < 200_000 {
+                        let wait = Duration::from_millis(if together.len() > 2 { 30 } else { 4 });
+                        match tokio::time::timeout(wait, events.next()).await {
+                            Ok(Some(Ok(next))) => together.push(next),
+                            _ => break,
+                        }
+                    }
+                    app.burst(together);
+                }
                 Some(Err(e)) => break Err(e.into()),
                 None => break Ok(()),
             },
@@ -1732,6 +1823,22 @@ mod tests {
         assert!(answer.try_recv().is_err(), "there are only two answers");
         press(&mut app, KeyCode::Char('1'));
         assert_eq!(answer.try_recv().unwrap(), PermissionChoice::Once);
+    }
+
+    #[tokio::test]
+    async fn a_large_paste_is_one_message_named_in_the_line() {
+        let big: String = (1..=40).map(|i| format!("line {i}\n")).collect();
+        let keys: Vec<Event> = big
+            .chars()
+            .map(|c| Event::Key(KeyEvent::from(if c == '\n' { KeyCode::Enter } else { KeyCode::Char(c) })))
+            .collect();
+        let (mut app, _rx) = app();
+        app.intro = None;
+        app.burst(keys);
+        assert_eq!(app.input.text, "[Pasted text #1 +40 lines]");
+        assert_eq!(app.input.take(false), big);
+        app.input.paste("short\r\ntext");
+        assert_eq!(app.input.text, "short\ntext");
     }
 
     #[tokio::test]

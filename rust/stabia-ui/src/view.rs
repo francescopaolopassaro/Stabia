@@ -110,7 +110,13 @@ fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
     for entry in &app.entries {
         match entry {
             Entry::User(t) => {
-                for (i, row) in wrap(t, width.saturating_sub(2)).into_iter().enumerate() {
+                let mut rows = wrap(t, width.saturating_sub(2));
+                if rows.len() > 10 {
+                    let more = rows.len() - 6;
+                    rows.truncate(6);
+                    rows.push(format!("… +{more} lines"));
+                }
+                for (i, row) in rows.into_iter().enumerate() {
                     let mark = if i == 0 { "> " } else { "  " };
                     let fill = width.saturating_sub(Span::raw(row.as_str()).width() + 2);
                     lines.push(Line::styled(

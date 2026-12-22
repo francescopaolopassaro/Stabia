@@ -7,6 +7,7 @@ pub mod pkl;
 pub mod secrets;
 pub mod agents;
 pub mod browser;
+pub mod tools;
 pub mod decision;
 pub mod model_market;
 pub mod peers;

@@ -116,6 +116,62 @@ impl Jobs {
         self.lock().clone()
     }
 
+    /// The jobs named by `who` (ids or names; empty: all).
+    fn picked(&self, who: &[String]) -> Vec<Job> {
+        let all = self.list();
+        if who.is_empty() {
+            return all;
+        }
+        all.into_iter().filter(|j| who.iter().any(|w| j.name.eq_ignore_ascii_case(w) || j.id.to_string() == *w)).collect()
+    }
+
+    /// The `workers` tool: list, result, wait (for all of them, or with any=true the first), stop.
+    pub(crate) async fn tool(&self, args: &serde_json::Value) -> Result<String, String> {
+        let text = |v: &serde_json::Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
+        let who: Vec<String> = match &args["who"] {
+            serde_json::Value::Array(all) => all.iter().map(text).collect(),
+            serde_json::Value::Null => Vec::new(),
+            one => text(one).split([',', ' ']).filter(|s| !s.is_empty()).map(str::to_string).collect(),
+        };
+        let action = args["action"].as_str().unwrap_or("list");
+        if !who.is_empty() && self.picked(&who).is_empty() {
+            return Err("no such worker: action=list shows them".into());
+        }
+        if action == "stop" {
+            let stopped = self.picked(&who).iter().filter(|j| !who.is_empty() && self.stop(j.id)).count();
+            return Ok(format!("{stopped} stopped"));
+        }
+        if action == "wait" {
+            let most = args["seconds"].as_u64().unwrap_or(300).clamp(1, 600);
+            let any = args["any"].as_bool() == Some(true);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(most);
+            loop {
+                let jobs = self.picked(&who);
+                let done = jobs.iter().filter(|j| j.state != JobState::Running).count();
+                if done == jobs.len() || (any && done > 0) || std::time::Instant::now() >= until {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+        }
+        let full = action != "list";
+        let lines: Vec<String> = self
+            .picked(&who)
+            .iter()
+            .map(|j| {
+                let head = format!("#{} {} ({}) {}", j.id, j.name, j.kind, j.description);
+                match &j.state {
+                    JobState::Running => format!("{head}: still working"),
+                    JobState::Finished(answer) if full => format!("{head}: finished\n{answer}"),
+                    JobState::Finished(_) => format!("{head}: finished"),
+                    JobState::Failed(why) => format!("{head}: failed: {why}"),
+                    _ => format!("{head}: stopped"),
+                }
+            })
+            .collect();
+        Ok(if lines.is_empty() { "no workers".into() } else { lines.join("\n\n") })
+    }
+
     pub fn running(&self) -> usize {
         self.lock().iter().filter(|j| j.state == JobState::Running).count()
     }
@@ -133,5 +189,27 @@ impl Jobs {
         for id in 1..=self.lock().len() {
             self.stop(id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tool_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn results_of_several_workers_are_waited_for_and_gathered() {
+        let jobs = Jobs::default();
+        let (first, _, _) = jobs.start("explore", "ada", "read", Default::default());
+        let (second, _, _) = jobs.start("review", "bob", "check", Default::default());
+        let ask = serde_json::json!({"action": "wait", "who": ["ada", "bob"], "seconds": 30});
+        let others = jobs.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            others.finish(first, JobState::Finished("found A".into()));
+            others.finish(second, JobState::Failed("broke".into()));
+        });
+        let said = jobs.tool(&ask).await.unwrap();
+        assert!(said.contains("found A") && said.contains("failed: broke"), "{said}");
+        assert!(jobs.tool(&serde_json::json!({"action": "result", "who": "nobody"})).await.is_err());
     }
 }

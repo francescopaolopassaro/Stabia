@@ -37,6 +37,26 @@ Opening an address asks for permission. Screenshots go to `.stabia/screenshots` 
 
 `/privacy on|off` · `/privacy add NAME REGEX` · `/privacy allow VALUE` · `/squeeze on|off`
 
+## Local models and decisions
+
+`/localmodels` · `get NAME` · `search WORDS` · `files OWNER/REPO` · `use FILE.gguf`.
+DesireeIA needs files ending in `.gguf`; not every architecture is supported (Qwen 2.5 works).
+`/decision download` · `on` · `test TEXT`.
+
+## Memory and colleagues
+
+`/cognition` shows the layered memory. `/colleagues keep WORKER` keeps a worker; `bring`, `ask`,
+`talk`, `rename`, `freeze`, `forget`, `distill`.
+
+## Roles
+
+`/roles planner PROVIDER MODEL` gives a role its own model; `/roles planner + OTHER` adds a
+fallback; `/roles planner off`.
+
+## Large pastes
+
+A paste of 8 lines or 800 characters shows as `[Pasted text #1 +N lines]` and is sent in full.
+
 ## Keys
 
 F1 help · F2 next panel · F3 agent · F4 permissions · F5 hide panel · F6 next tab · F7 tasks ·

@@ -15,6 +15,7 @@ mod orchestra;
 mod local;
 mod market;
 mod remote;
+mod roles;
 mod serve;
 mod work;
 mod settings;

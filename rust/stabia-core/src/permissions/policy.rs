@@ -195,6 +195,36 @@ impl PermissionPolicy {
                     .unwrap_or_default();
                 vec![PermissionRequest::new(Http, format!("{method} {url}{size}"), origin)]
             }
+            "web_search" => {
+                let query = args["query"].as_str().unwrap_or_default();
+                vec![PermissionRequest::new(Http, format!("SEARCH {query}"), Some("https://html.duckduckgo.com".into()))]
+            }
+            "send_file" => vec![self.file(FileRead, args, "path", None)],
+            "notebook_edit" => vec![self.file(FileWrite, args, "path", None)],
+            // These reach outside the project: asked every time, never remembered.
+            "github" => {
+                let shown = crate::tools::github_arguments(args).map(|a| a.join(" ")).unwrap_or_default();
+                let shown: String = shown.chars().take(200).collect();
+                vec![PermissionRequest::new(Tool, format!("gh {shown}"), None)]
+            }
+            "computer" => {
+                let shown = format!("computer {} {}", args["action"].as_str().unwrap_or_default(), args["args"].as_str().unwrap_or_default());
+                vec![PermissionRequest::new(Tool, shown, None)]
+            }
+            "ops" => {
+                if args["action"].as_str() != Some("run") {
+                    return Vec::new();
+                }
+                let op = crate::tools::ops::find(args["operation"].as_str().unwrap_or_default());
+                let Some(op) = op else { return Vec::new() };
+                let shown = crate::tools::ops::command(&op, &crate::tools::ops::values(args))
+                    .map(|(program, list)| format!("{program} {}", list.join(" ")))
+                    .unwrap_or_else(|e| e);
+                let remote = args["params"]["host"].is_string();
+                let rule = (op.risk == crate::tools::ops::Risk::Read && !remote).then(|| format!("ops:{}", op.id));
+                vec![PermissionRequest::new(Tool, format!("{}: {shown}", op.id), rule)]
+            }
+            "sleep" | "notify" => Vec::new(),
             // Anything not known here is asked about by name.
             _ => vec![PermissionRequest::new(Tool, tool, Some(tool.to_string()))],
         }

@@ -2,32 +2,37 @@
 
 # 🐝 STABIA
 
-**An AI coding agent in your terminal that can work as a swarm, drive a real browser, and keep your private data private.**
+### The coding agent that thinks on your machine, works as a swarm, and keeps your data yours.
+
+**Local decision models · layered CoALA memory · multi-provider teams · free models out of the box · a real browser**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/built%20with-Rust-orange.svg)](https://www.rust-lang.org)
-[![Status](https://img.shields.io/badge/status-early%20but%20usable-blue.svg)](MIGRATION.md)
+[![Local inference](https://img.shields.io/badge/local-DesireeIA-blue.svg)](https://github.com/francescopaolopassaro/DesireeIA)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
 ![Stabia](STABIABOT.jpeg)
 
-[Quick start](#quick-start) · [What it does](#what-it-does) · [Using it](USING.md) · [Automating it](SCRIPTING.md) · [Contributing](CONTRIBUTING.md)
+[Quick start](#-quick-start) · [Features](#-features) · [Performance](#-performance) · [Commands](#-commands) · [Automate](SCRIPTING.md) · [Contribute](CONTRIBUTING.md)
+
+⭐ **If Stabia is useful to you, star it: it is how others find it.**
 
 </div>
 
 ---
 
-## Why Stabia
+## Why another coding agent?
 
-- **Start for free.** `/freerouter` walks you through a free provider and switches route when one is tired.
-- **One agent or many.** `/swarm` splits a goal among named workers that share a task board and write to each other.
-- **It checks its own work.** A real Chrome or Edge to open your app, click, type, read the console and take screenshots.
-- **Your data stays yours.** Personal data is masked before it reaches a cloud model, and put back in the answer.
-- **You stay in charge.** Commands and writes ask first; `/rewind` takes back a turn's file changes.
-- **Built to be driven.** `stabia -p` for scripts, `stabia serve` for programs, `stabia send` for the open window.
+Most agents send every thought to one remote model. Stabia splits the work:
 
-## Quick start
+| The question | Who answers |
+|---|---|
+| Is this command risky? Which specialist takes this task? How bad is this error? | a **local decision model**, in milliseconds, nothing leaves the machine |
+| What did we learn last time? | **layered memory** (CoALA): working, episodic, semantic, procedural |
+| Who plans, who builds, who reviews? | **a team**, each role on the provider and model you choose |
+| What if I have no API key? | **Free Router**, or a GGUF model on your own GPU |
 
-Stabia is built from source for now: you need a stable [Rust toolchain](https://rustup.rs).
+## 🚀 Quick start
 
 ```sh
 git clone https://github.com/francescopaolopassaro/Stabia.git
@@ -36,41 +41,86 @@ cargo install --path stabia-ui --locked
 stabia
 ```
 
-Then, inside:
-
 ```text
-/freerouter                      connect a free model
-/trust yes                       this project is yours
-explain how this project is laid out
+/freerouter                        connect a free provider
+/localmodels get qwen2.5-1.5b      or run a model on this machine
+/trust yes                         this project is yours
+fix the failing test and tell me why it failed
 ```
 
-Already have a key? See [INSTALL.md](INSTALL.md).
+Details in [INSTALL.md](INSTALL.md).
 
-## What it does
+## ✨ Features
+
+### 🧠 Decisions on your machine
+Small non-generative models ([Laya](https://huggingface.co/convaiinnovations/laya), run by DesireeIA) pick among options with a probability. Stabia uses them to flag risky commands, route a task to the right specialist, suggest the next tool and grade failures. They **only add caution or hints: they never approve anything**.
+
+```text
+/decision download multilingual
+/decision on
+```
+
+### 🗂 Memory that learns
+Every task that needed work becomes an episode. Lessons seen twice become facts; steps that keep working become procedures; old unused episodes fade. What is relevant is recalled before each prompt. `/cognition` shows it.
+
+### 🐝 Swarms, teams and colleagues
+- `/swarm GOAL` — named workers, a shared task board with dependencies, messages between them.
+- `/team GOAL` — planner, builders, reviewer, tester.
+- `/roles planner anthropic` · `/roles test ollama qwen3` — a model per role, with fallbacks.
+- `/colleagues` — keep a good worker: it remembers across sessions and projects.
+- `/bots` — ready-made workers. `/peers` — talk to your other open sessions.
+
+### 🌐 A real browser
+Chrome or Edge over the DevTools protocol: open, read, click, fill forms, read console and network, take screenshots. Your app gets tested, not just written.
+
+### 🔌 Free, cloud or local
+Anthropic, OpenAI, OpenRouter, Gemini, DeepSeek, Groq, Mistral, any OpenAI-compatible server, Ollama, **GGUF in-process with DesireeIA** (CUDA or CPU), and Free Router. `/localmodels` searches Hugging Face and verifies every download against its SHA-256.
+
+### 🛠 A full toolbox
+Files and shell · web search · GitHub (`gh`) · 190+ ready-made **ops** (git, Docker, Kubernetes, systemd, databases, deploys), locally or over SSH, never through a shell · notebook editing · desktop control · background jobs · MCP servers · skills and a skill market · hooks · your own commands and agent types.
+
+### 🔒 Private and careful
+- European identifiers (IBAN, fiscal codes, cards, phones…) validated by check digit, masked before a cloud model sees them and restored in the answer.
+- Commands and writes ask first. `Shift+Tab` cycles **ask → accept edits → plan → auto**.
+- `/rewind` takes back a turn's file changes. `/tpm` limits each provider. A watchdog retries stalled requests.
+- Keys are stored sealed.
+
+### 💻 A terminal worth living in
+Familiar layout, tabs, live dock panels, mouse, large pastes folded to one line, and a wasp that shows whether it is working or waiting for you.
+
+### 🤖 Built to be driven
+`stabia -p` for scripts · `stabia serve` (JSON lines) for editors, bots and CI · `/remote` + `stabia send` for the open window.
+
+## ⚡ Performance
+
+Measured on a laptop: Windows 11, NVIDIA RTX 1000 Ada (6 GB). Reproduce them:
+
+```sh
+cargo test --release -p stabia-core --test bench -- --ignored --nocapture
+```
+
+<!--BENCH-->
+
+## ⌨️ Commands
 
 | | |
 |---|---|
-| **Models** | Anthropic, OpenAI, OpenRouter, Gemini, DeepSeek, Groq, Mistral, any OpenAI-compatible server, Ollama, local GGUF with DesireeIA, Free Router |
-| **Modes** | always ask · accept edits · plan · auto (`Shift+Tab`) |
-| **Teams** | background sub-agents, agent types, `/team` (plan, build, review, test), `/bots` |
-| **Browser** | navigate, read and click by element number, console, network, screenshots |
-| **Guard rails** | permissions, `/rewind`, rate limit per provider (`/tpm`), watchdog with patient retries |
-| **Privacy** | European identifiers with check-digit validation; can be tuned or switched off |
-| **Context** | tool output compression, automatic summaries, memory notes across sessions |
-| **Extensions** | skills and a skill market, MCP servers, hooks, your own slash commands |
-| **Interface** | tabs, live dock panels, mouse, and a wasp that knows when it is working |
+| Models | `/model` `/providers` `/freerouter` `/localmodels` `/decision` `/think` `/fast` `/roles` |
+| Agents | `/swarm` `/team` `/tasks` `/agents` `/bots` `/colleagues` `/peers` |
+| Session | `/resume` `/sessions` `/branch` `/rewind` `/compact` `/export` `/context` `/stats` |
+| Control | `/mode` `/permissions` `/trust` `/privacy` `/squeeze` `/tpm` `/watchdog` |
+| Extend | `/skills` `/mcp` `/hooks` `/commands` `/memory` `/cognition` |
 
-## Where it stands
+Type `/` inside Stabia for the whole list, or read [USING.md](USING.md) and [EXTENDING.md](EXTENDING.md).
 
-Stabia is the Rust rewrite of Kodinn CLI. It is usable every day on Windows; Linux and macOS
-builds are wired up but have not been verified yet. What is ported and what is still missing is
-written down, honestly, in [MIGRATION.md](MIGRATION.md).
+## 🧭 Where it stands
 
-## Contributing
+Stabia is the Rust rewrite of Kodinn CLI. It is young: Windows is where it is used and tested; Linux and macOS are not yet verified. What is ported and what is missing is written down in [MIGRATION.md](MIGRATION.md).
 
-Issues and pull requests are welcome: start from [CONTRIBUTING.md](CONTRIBUTING.md). If Stabia is
-useful to you, a ⭐ helps others find it.
+## 🤝 Contributing
 
-## License
+Issues and pull requests are welcome — start from [CONTRIBUTING.md](CONTRIBUTING.md). Security reports: [SECURITY.md](SECURITY.md).
+
+## 📄 License
 
 [MIT](LICENSE) © Francesco Paolo Passaro

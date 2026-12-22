@@ -37,6 +37,7 @@ pub const MENU: &[(&str, &str)] = &[
     ("/cognition", "layered memory"),
     ("/colleagues", "workers kept across sessions"),
     ("/peers", "other open sessions"),
+    ("/roles", "a model for each role of a team"),
     ("/remote", "control from another program"),
     ("/mcp", "MCP servers"),
     ("/hooks", "commands run around tools"),
@@ -128,6 +129,7 @@ Commands
   /cognition [recall|remember]    layered memory: episodes, facts, procedures
   /colleagues [keep|bring|ask]    workers that learn across sessions
   /peers [send NAME TEXT]         the other open sessions
+  /roles [ROLE PROVIDER MODEL]    a different model for planner, builder, review…
   /remote [on|off]          accept `stabia send` from this machine
   /compact                  summarise the conversation to free room
   /resume [N]               this folder's saved conversations
@@ -332,6 +334,7 @@ pub(crate) fn run(app: &mut App, line: &str) {
             }),
         },
         _ if crate::local::run(app, &command, &rest, line[command.len()..].trim()) => {}
+        _ if crate::roles::run(app, &command, &rest) => {}
         _ if market::run(app, &command, &rest) => {}
         _ if orchestra::run(app, &command, &rest, line[command.len()..].trim()) => {}
         _ if admin::run(app, &command, &rest, line[command.len()..].trim()) => {}

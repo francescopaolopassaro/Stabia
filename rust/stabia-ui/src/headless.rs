@@ -8,6 +8,9 @@ use serde_json::json;
 
 use stabia_core::agents::extensions::Hooks;
 use stabia_core::browser::BrowserTool;
+use stabia_core::agents::cognition::Cognition;
+use stabia_core::decision::Decisions;
+use stabia_core::llm::LlmProvider;
 use stabia_core::llm::guard::{Guard, Guarded, Tpm};
 use stabia_core::agents::{Agent, AgentEvent, AgentSink, SendOutcome};
 use stabia_core::compressor::squeeze::Squeezer;
@@ -84,14 +87,31 @@ pub(crate) fn build(job: &Headless, gate: Arc<PermissionGate>, sink: Arc<dyn Age
     register_builtins(&mut tools);
     let shield = Arc::new(Shield::open(&home)?);
     let guard = Arc::new(Guard { tpm: Tpm::load(home.join("tpm.json")), ..Default::default() });
-    let provider = Arc::new(Guarded::new(Arc::new(Shielded::new(provider, shield)), guard, local));
-    Ok(Agent::new(provider, tools, policy, gate, sink, system_prompt(&root, trusted))
+    let provider = Arc::new(Guarded::new(Arc::new(Shielded::new(provider, Arc::clone(&shield))), Arc::clone(&guard), local));
+    let saved_roles = crate::roles::load(&home);
+    let (built, problems) = crate::roles::build(&saved_roles, |choice| {
+        provider_for(&choice.provider, choice.model.as_deref(), None, &router, &saved)
+            .map(|p| Box::new(crate::roles::Held(p)) as Box<dyn LlmProvider>)
+    });
+    problems.iter().for_each(|p| eprintln!("{p}"));
+    let roles = crate::roles::shared(built)
+        .into_iter()
+        .map(|(role, p)| {
+            let masked = Arc::new(Shielded::new(p, Arc::clone(&shield)));
+            (role, Arc::new(Guarded::new(masked, Arc::clone(&guard), false)) as Arc<dyn LlmProvider>)
+        })
+        .collect();
+    let mut agent = Agent::new(provider, tools, policy, gate, sink, system_prompt(&root, trusted))
         .with_max_turns(job.max_turns)
         .with_hooks(Hooks::load(&home)?)
         .with_memory(stabia_core::agents::memory::Memory::new(&home, &root))
         .with_browser(BrowserTool::default())
         .with_squeezer(Arc::new(Squeezer::open(&home)?))
-        .with_mcp(home.join("mcp.json")))
+        .with_mcp(home.join("mcp.json"))
+        .with_cognition(Arc::new(Cognition::for_project(&home, &root)))
+        .with_decisions(Arc::new(Decisions::open(&home)));
+    agent.set_roles(roles);
+    Ok(agent)
 }
 
 pub async fn run(job: Headless) -> Result<bool, String> {

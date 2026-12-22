@@ -52,6 +52,7 @@ const TEAM_TASK: &str = "team_task";
 const TEAM_DELETE: &str = "team_delete";
 const SEND: &str = "agent_send";
 const BROWSER: &str = "browser";
+const WORKERS: &str = "workers";
 const COGNITION: &str = "cognition";
 const MEMORY: &str = "memory";
 const SUB_AGENT_TURNS: usize = 30;
@@ -110,6 +111,10 @@ pub struct SendResult {
 pub type Inbox = Arc<Mutex<Vec<String>>>;
 
 pub struct Agent {
+    /// The model of each role (agent type) that has its own.
+    roles: Arc<HashMap<String, Arc<dyn LlmProvider>>>,
+    /// The further tools of `crate::tools`; off for a sub-agent type limited to some.
+    all_tools: bool,
     decisions: Option<Arc<Decisions>>,
     cognition: Option<Arc<Cognition>>,
     provider: Arc<dyn LlmProvider>,
@@ -289,6 +294,8 @@ impl Agent {
             board: Board::default(),
             browser: None,
             cognition: None,
+            all_tools: true,
+            roles: Arc::default(),
             decisions: None,
             name: "lead".into(),
             lead: Inbox::default(),
@@ -335,6 +342,11 @@ impl Agent {
     pub fn with_decisions(mut self, decisions: Arc<Decisions>) -> Self {
         self.decisions = Some(decisions);
         self
+    }
+
+    /// Sub-agents of these types are answered by their own model instead of the lead's.
+    pub fn set_roles(&mut self, roles: HashMap<String, Arc<dyn LlmProvider>>) {
+        self.roles = Arc::new(roles);
     }
 
     pub fn with_browser(mut self, browser: BrowserTool) -> Self {
@@ -492,6 +504,9 @@ impl Agent {
             .collect();
         // A stable order keeps the provider's prompt cache usable.
         definitions.push(todo_definition());
+        if self.all_tools {
+            definitions.extend(crate::tools::definitions());
+        }
         if self.browser.is_some() {
             definitions.push(own_definition(
                 BROWSER,
@@ -560,9 +575,22 @@ impl Agent {
             definitions.push(own_definition(
                 TEAM_CREATE,
                 "Start a team for a job too big for one agent: a fresh task board, seeded with tasks=\"first;second\". \
-                 One team at a time.",
-                serde_json::json!({"name": {"type": "string"}, "tasks": {"type": "string"}}),
+                 One team at a time. members starts up to 6 workers at once, each {name, prompt, role}; role is an \
+                 agent type and may have its own model.",
+                serde_json::json!({"name": {"type": "string"}, "tasks": {"type": "string"},
+                    "members": {"type": "array", "items": {"type": "object", "properties": {
+                        "name": {"type": "string"}, "prompt": {"type": "string"}, "role": {"type": "string"}}}}}),
                 &["name"],
+            ));
+            definitions.push(own_definition(
+                WORKERS,
+                "The background workers and what they found. list; wait (for those in who, or all; any=true returns at the \
+                 first one done; seconds, up to 600) then returns their answers; result (without waiting); stop (who). Start \
+                 several with task background=true or team_create members, then wait and put their answers together.",
+                serde_json::json!({"action": {"type": "string", "enum": ["list", "wait", "result", "stop"]},
+                    "who": {"type": "array", "items": {"type": "string"}}, "any": {"type": "boolean"},
+                    "seconds": {"type": "integer"}}),
+                &["action"],
             ));
             definitions.push(own_definition(
                 TEAM_DELETE,
@@ -930,8 +958,14 @@ impl Agent {
         }
         let in_team = self.delegates || self.name != "lead";
         match call.name.as_str() {
-            TEAM_CREATE if self.delegates => return outcome(self.board.create(&call.arguments)),
+            TEAM_CREATE if self.delegates => return outcome(self.create_team(&call.arguments)),
             TEAM_DELETE if self.delegates => return (true, self.board.delete()),
+            WORKERS if self.delegates => {
+                return match &self.jobs {
+                    Some(jobs) => outcome(jobs.tool(&call.arguments).await),
+                    None => (false, "there are no background workers here".into()),
+                }
+            }
             TEAM_TASK if in_team => return outcome(self.board.task(&self.name, &call.arguments)),
             SEND if in_team => return outcome(self.send_message(&call.arguments)),
             _ => {}
@@ -943,7 +977,8 @@ impl Agent {
         if call.name == TASK && self.delegates {
             return self.run_task(&call.arguments).await;
         }
-        if self.tools.get(&call.name).is_none() {
+        let known = self.tools.get(&call.name).is_some() || (self.all_tools && crate::tools::is_extra(&call.name));
+        if !known {
             return (false, format!("unknown tool: {}", call.name));
         }
         if !call.arguments.is_object() {
@@ -953,6 +988,7 @@ impl Agent {
             return (false, reason);
         }
         let mut args = call.arguments.clone();
+        let extra = self.all_tools && crate::tools::is_extra(&call.name);
         let mut requests = self.policy.requests_for(&call.name, &mut args);
         if let Some(decisions) = &self.decisions {
             for request in &mut requests {
@@ -970,6 +1006,22 @@ impl Agent {
             approved.push(request.display.clone().into());
         }
         self.checkpoints.before(self.policy.root(), &call.name, &args);
+        if extra {
+            if call.name == crate::tools::NOTIFY {
+                let message = args["message"].as_str().unwrap_or_default();
+                self.sink.event(AgentEvent::Notice(format!("\u{7}{message}")));
+                return (true, "told".into());
+            }
+            let done = crate::tools::call(&call.name, &args, self.policy.root()).await;
+            if let (true, Ok(text)) = (call.name == crate::tools::SEND_FILE, &done) {
+                self.sink.event(AgentEvent::Notice(text.clone()));
+            }
+            let (ok, mut output) = outcome(done);
+            if let Some(said) = self.hooks.after(self.policy.root(), &call.name, ok, &output).await {
+                output.push_str(&format!("\n[hook] {said}"));
+            }
+            return (ok, output);
+        }
         match self.tools.run_approved(&call.name, &args, approved).await {
             Ok(job) => {
                 let ok = job.status != ToolStatus::Failed;
@@ -1069,6 +1121,37 @@ impl Agent {
         }
     }
 
+    /// A board and, with `members`, the workers that serve it, each in its role.
+    fn create_team(&self, arguments: &Value) -> Result<String, String> {
+        const MOST: usize = 6;
+        let members = arguments["members"].as_array().cloned().unwrap_or_default();
+        if members.len() > MOST {
+            return Err(format!("a team starts with at most {MOST} members"));
+        }
+        // All are checked before any is started.
+        let mut wanted = Vec::new();
+        for member in &members {
+            let text = |key: &str| member[key].as_str().unwrap_or_default().trim().to_string();
+            let (name, prompt) = (text("name"), text("prompt"));
+            let role = Some(text("role")).filter(|r| !r.is_empty()).unwrap_or_else(|| "general".into());
+            let fine = !name.is_empty() && name.len() <= 40 && name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_');
+            if !fine || prompt.is_empty() {
+                return Err("each member needs a name (letters, digits, dashes) and a prompt".into());
+            }
+            let kind = self.types.iter().find(|t| t.name == role).ok_or_else(|| format!("unknown role '{role}'"))?;
+            wanted.push((name, kind, prompt));
+        }
+        let mut said = self.board.create(arguments)?;
+        if let Some(jobs) = self.jobs.clone() {
+            for (name, kind, prompt) in wanted {
+                let description: String = prompt.chars().take(60).collect();
+                let (id, name) = self.start_background(jobs.clone(), kind, &name, &description, prompt);
+                said.push_str(&format!("\n{name} ({}) started as #{id}", kind.name));
+            }
+        }
+        Ok(said)
+    }
+
     fn start_background(
         &self,
         jobs: Jobs,
@@ -1116,7 +1199,7 @@ impl Agent {
         }
         let system = self.messages.iter().find(|m| m.role == ChatRole::System).map_or("", |m| m.content.as_str());
         let mut child = Agent::new(
-            Arc::clone(&self.provider),
+            Arc::clone(self.roles.get(&kind.name).unwrap_or(&self.provider)),
             tools,
             Arc::clone(&self.policy),
             Arc::clone(&self.gate),
@@ -1130,6 +1213,8 @@ impl Agent {
         .with_hooks(self.hooks.clone())
         .with_checkpoints(self.checkpoints.clone());
         child.delegates = false;
+        child.roles = Arc::clone(&self.roles);
+        child.all_tools = kind.tools.is_none();
         child.board = self.board.clone();
         // A type limited to some tools has no browser.
         child.browser = self.browser.clone().filter(|_| kind.tools.is_none());
