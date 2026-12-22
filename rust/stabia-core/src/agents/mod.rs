@@ -5,6 +5,8 @@ pub mod background;
 pub mod bots;
 pub mod team;
 pub mod checkpoints;
+pub mod cognition;
+pub mod colleagues;
 pub mod extensions;
 pub mod market;
 pub mod types;

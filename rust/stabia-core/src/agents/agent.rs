@@ -15,6 +15,7 @@ use futures::StreamExt;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use super::cognition::{self, Cognition};
 use super::background::{JobState, Jobs};
 use super::checkpoints::Checkpoints;
 use crate::browser::{BrowserTool, Guardrail};
@@ -50,6 +51,7 @@ const TEAM_TASK: &str = "team_task";
 const TEAM_DELETE: &str = "team_delete";
 const SEND: &str = "agent_send";
 const BROWSER: &str = "browser";
+const COGNITION: &str = "cognition";
 const MEMORY: &str = "memory";
 const SUB_AGENT_TURNS: usize = 30;
 
@@ -107,6 +109,7 @@ pub struct SendResult {
 pub type Inbox = Arc<Mutex<Vec<String>>>;
 
 pub struct Agent {
+    cognition: Option<Arc<Cognition>>,
     provider: Arc<dyn LlmProvider>,
     tools: ToolRegistry,
     policy: Arc<PermissionPolicy>,
@@ -283,6 +286,7 @@ impl Agent {
             types: agent_types(&[]),
             board: Board::default(),
             browser: None,
+            cognition: None,
             name: "lead".into(),
             lead: Inbox::default(),
             team: None,
@@ -318,6 +322,12 @@ impl Agent {
     }
 
     /// Gives the agent a real browser.
+    /// Layered memory: recalled before a prompt, written by the agent and after each task.
+    pub fn with_cognition(mut self, cognition: Arc<Cognition>) -> Self {
+        self.cognition = Some(cognition);
+        self
+    }
+
     pub fn with_browser(mut self, browser: BrowserTool) -> Self {
         self.browser = Some(browser);
         self
@@ -484,6 +494,24 @@ impl Agent {
                 &["action"],
             ));
         }
+        if self.cognition.is_some() {
+            definitions.push(own_definition(
+                COGNITION,
+                "Your layered memory. recall (query) finds facts, what worked before and similar past tasks. remember \
+                 (text) keeps a fact. episode (task, success, text, lessons=a;b, steps=a;b) records a finished task. \
+                 procedure (name, when, steps=a;b;c) keeps how to do something that worked; reinforce (id, worked) \
+                 after using one. goal (text) and plan (steps) set the task in hand. consolidate, forget (id), status.",
+                serde_json::json!({
+                    "action": {"type": "string", "enum": ["recall", "remember", "episode", "procedure", "reinforce",
+                               "goal", "plan", "consolidate", "forget", "status"]},
+                    "query": {"type": "string"}, "text": {"type": "string"}, "task": {"type": "string"},
+                    "success": {"type": "boolean"}, "lessons": {"type": "string"}, "steps": {"type": "string"},
+                    "name": {"type": "string"}, "when": {"type": "string"}, "id": {"type": "string"},
+                    "worked": {"type": "boolean"}
+                }),
+                &["action"],
+            ));
+        }
         if self.memory.is_some() {
             definitions.push(own_definition(
                 MEMORY,
@@ -596,7 +624,55 @@ impl Agent {
         if self.delegates {
             self.checkpoints.begin_turn();
         }
-        self.messages.push(ChatMessage::user(prompt));
+        let prompt: String = prompt.into();
+        let recalled = self.recall_for(&prompt);
+        let started = self.messages.len();
+        self.messages.push(ChatMessage::user(format!("{prompt}{recalled}")));
+        let result = self.work(cancel).await;
+        self.remember_episode(&prompt, started, &result);
+        result
+    }
+
+    /// What the memory has to say about a new prompt, and the goal it sets.
+    fn recall_for(&self, prompt: &str) -> String {
+        // Only the lead: a sub-agent is told what it needs.
+        let Some(memory) = self.cognition.as_ref().filter(|_| self.delegates) else { return String::new() };
+        let goal = memory.working("goal");
+        let nudge = goal.is_some() && cognition::is_nudge(prompt);
+        if !nudge {
+            memory.set_working("goal", &prompt.chars().take(600).collect::<String>());
+        }
+        let query = match goal.filter(|_| nudge) {
+            Some(goal) => format!("{prompt} {goal}"),
+            None if prompt.len() < 12 => return String::new(),
+            None => prompt.to_string(),
+        };
+        let tokens = self.context_window.map_or(500, |w| (w as usize * 3 / 100).clamp(150, 800));
+        let block = memory.context(&query, tokens);
+        if block.is_empty() {
+            String::new()
+        } else {
+            format!("\n\n<memory-recall>\nFrom your own memory (may be out of date; check before relying on it):\n{block}\n</memory-recall>")
+        }
+    }
+
+    /// A task that needed work becomes an episode; a chat answer does not.
+    fn remember_episode(&self, task: &str, started: usize, result: &Result<SendResult, ProviderError>) {
+        let Some(memory) = self.cognition.as_ref().filter(|_| self.delegates) else { return };
+        let Ok(result) = result else { return };
+        let used = self.messages.iter().skip(started).filter(|m| m.role == ChatRole::Tool).count();
+        if used < 2 {
+            return;
+        }
+        let summary: String = result.text.trim().replace('\n', " ").chars().take(240).collect();
+        let success = result.outcome == SendOutcome::Completed;
+        memory.episode(&task.chars().take(200).collect::<String>(), success, &summary, Vec::new(), Vec::new());
+        if memory.all(cognition::Tier::Episodic).len() % 8 == 0 {
+            memory.consolidate();
+        }
+    }
+
+    async fn work(&mut self, cancel: CancellationToken) -> Result<SendResult, ProviderError> {
         let tools = self.tool_definitions();
         let mut seen: HashMap<String, u32> = HashMap::new();
         let (mut mismatches, mut continuations) = (0, 0);
@@ -821,6 +897,9 @@ impl Agent {
             // Its own folder of notes, by names that cannot leave it.
             return memory.call(&call.arguments, !self.delegates);
         }
+        if let (COGNITION, Some(memory)) = (call.name.as_str(), &self.cognition) {
+            return outcome(cognition::call(memory, &call.arguments));
+        }
         if let (ASK | LEAVE_PLAN, Some(host)) = (call.name.as_str(), &self.host) {
             return self.consult(host.as_ref(), call).await;
         }
@@ -1014,6 +1093,7 @@ impl Agent {
         // A type limited to some tools has no browser.
         child.browser = self.browser.clone().filter(|_| kind.tools.is_none());
         child.memory = self.memory.clone();
+        child.cognition = self.cognition.clone();
         child.squeezer = self.squeezer.clone();
         child
     }

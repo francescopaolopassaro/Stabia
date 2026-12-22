@@ -245,7 +245,7 @@ impl Colleagues {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::llm::providers::mock::MockProvider;
+    use crate::llm::{LlmResponse, MockProvider};
     use crate::privacy_guard::shield::PrivacyConfig;
 
     #[tokio::test]
@@ -257,7 +257,7 @@ mod tests {
         all.keep("Ada", "review").unwrap();
         all.record("ada", "proj", "write to mario.rossi@example.com", "done", &shield).unwrap();
         assert!(!all.past("ada")[0].task.contains("mario.rossi"), "personal data is masked in the past");
-        let model = MockProvider::new("Tests live in tests/.");
+        let model = MockProvider::new([LlmResponse { text: "Tests live in tests/.".into(), ..Default::default() }]);
         all.distill("ada", None, &model, &shield).await.unwrap();
         assert!(all.briefing("ada").unwrap().contains("Tests live in tests/."));
         assert!(all.distill("ada", None, &model, &shield).await.unwrap().contains("nothing new"));

@@ -7,6 +7,7 @@ pub mod pkl;
 pub mod secrets;
 pub mod agents;
 pub mod browser;
+pub mod peers;
 pub mod sessions;
 pub mod llm;
 pub mod jobs;
