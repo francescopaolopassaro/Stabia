@@ -199,3 +199,48 @@ async fn the_task_list_needs_no_permission_and_compaction_keeps_a_summary() {
     assert_eq!(kept.len(), 3);
     assert!(kept[1].content.contains("we fixed a.txt"));
 }
+
+#[tokio::test]
+async fn a_sub_agent_answers_the_one_that_asked_and_a_hook_can_refuse() {
+    use super::extensions::{Hook, Hooks};
+    let job = serde_json::json!({"description": "look", "prompt": "look around"});
+    let mut run = run(
+        PermissionChoice::Once,
+        vec![calls(&[("task", job)]), says("found nothing"), says("done")],
+    );
+    send(&mut run).await;
+    assert_eq!(tool_results(&run), ["found nothing"]);
+
+    let read = serde_json::json!({"file": "a.txt"});
+    let mut run = self::run(PermissionChoice::Once, vec![calls(&[("file_read", read)]), says("done")]);
+    let refuse = Hook { matcher: "file_.*".into(), command: "echo not-today >&2; exit 2".into() };
+    run.agent = run.agent.with_hooks(Hooks { before: vec![refuse], ..Default::default() });
+    send(&mut run).await;
+    assert!(tool_results(&run)[0].contains("not-today"), "{:?}", tool_results(&run));
+}
+
+struct Answers(&'static str);
+
+#[async_trait::async_trait]
+impl super::extensions::Host for Answers {
+    async fn ask(&self, _: &str, options: &[String]) -> Option<String> {
+        Some(if self.0.is_empty() { options[0].clone() } else { self.0.to_string() })
+    }
+}
+
+#[tokio::test]
+async fn questions_reach_the_user_and_an_approved_plan_leaves_plan_mode() {
+    use crate::permissions::EditMode;
+    let question = serde_json::json!({"question": "Which?", "options": ["a", "b"]});
+    let mut run = run(PermissionChoice::Deny, vec![calls(&[("ask_user", question)]), says("done")]);
+    run.agent = run.agent.with_host(std::sync::Arc::new(Answers("b")));
+    send(&mut run).await;
+    assert_eq!(tool_results(&run), ["The user answered: b"]);
+
+    let plan = serde_json::json!({"plan": "do it"});
+    let mut run = self::run(PermissionChoice::Deny, vec![calls(&[("exit_plan_mode", plan)]), says("done")]);
+    run.agent = run.agent.with_host(std::sync::Arc::new(Answers("")));
+    run.agent.policy().set_edits(EditMode::Plan);
+    send(&mut run).await;
+    assert_eq!(run.agent.policy().edits(), EditMode::AcceptEdits);
+}

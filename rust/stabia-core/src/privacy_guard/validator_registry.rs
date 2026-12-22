@@ -177,7 +177,7 @@ pub mod V {
             Err(_) => return false,
         };
         const CHARS: &[u8] = b"TRWAGMYFPDXBNJZSQVHLCKE";
-        CHARS[n as usize] == clean.as_bytes()[8]
+        CHARS[(n % 23) as usize] == clean.as_bytes()[8]
     }
 
     // ════════════════════════════════════════════════════════════════
@@ -287,23 +287,17 @@ pub mod V {
     // ════════════════════════════════════════════════════════════════
 
     pub fn validate_ppsn_ie(raw: &str) -> bool {
-        let clean = raw.replace(" ", "").to_uppercase();
-        let len = clean.len();
-        if len != 8 && len != 9 {
+        let clean = raw.replace(' ', "").to_uppercase();
+        let bytes = clean.as_bytes();
+        if !(8..=9).contains(&bytes.len()) || !bytes[..7].iter().all(u8::is_ascii_digit) {
             return false;
         }
-        if !clean[..7].chars().all(|c| c.is_ascii_digit()) {
-            return false;
+        let mut sum: u32 = bytes[..7].iter().zip([8, 7, 6, 5, 4, 3, 2]).map(|(d, w)| u32::from(d - b'0') * w).sum();
+        // The second letter of the newer numbers weighs nine; W stands for nothing.
+        if let Some(&second @ b'A'..=b'V') = bytes.get(8) {
+            sum += u32::from(second - b'A' + 1) * 9;
         }
-        let w = [8, 7, 6, 5, 4, 3, 2];
-        let digits: Vec<i32> = clean[..7].chars().map(|c| (c as u8 - b'0') as i32).collect();
-        let sum: i32 = digits.iter().zip(w.iter()).map(|(d, w)| d * w).sum();
-        const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVW";
-        let expected = LETTERS[(sum % 23) as usize] as char;
-        if clean.chars().nth(7) != Some(expected) {
-            return false;
-        }
-        len == 9 && clean.chars().nth(8) == Some('W')
+        bytes.get(7) == Some(&b"WABCDEFGHIJKLMNOPQRSTUV"[(sum % 23) as usize])
     }
 
     // ════════════════════════════════════════════════════════════════
@@ -383,13 +377,24 @@ pub mod V {
     // ════════════════════════════════════════════════════════════════
 
     pub fn validate_oib_hr(s: &str) -> bool {
-        if s.len() != 11 || !s.chars().all(|c| c.is_ascii_digit()) {
+        iso7064_mod11_10(s)
+    }
+
+    /// Eleven digits, the last a check digit by ISO 7064 MOD 11,10: the German tax id and the
+    /// Croatian OIB.
+    fn iso7064_mod11_10(s: &str) -> bool {
+        if s.len() != 11 || !s.bytes().all(|b| b.is_ascii_digit()) {
             return false;
         }
-        let digits: Vec<i32> = s.chars().map(|c| (c as u8 - b'0') as i32).collect();
-        let sum: i32 = (0u32..10).map(|i| digits[i as usize] * (11 - i as i32)).sum();
-        let ctrl = if 11 - sum % 11 == 10 { 0 } else { 11 - sum % 11 };
-        ctrl == digits[10]
+        let digits: Vec<u32> = s.bytes().map(|b| u32::from(b - b'0')).collect();
+        let product = digits[..10].iter().fold(10, |product, d| {
+            let sum = match (d + product) % 10 {
+                0 => 10,
+                sum => sum,
+            };
+            sum * 2 % 11
+        });
+        (11 - product) % 10 == digits[10]
     }
 
     // ════════════════════════════════════════════════════════════════
@@ -470,14 +475,7 @@ pub mod V {
     // ════════════════════════════════════════════════════════════════
 
     pub fn validate_steu_id_de(s: &str) -> bool {
-        if s.len() != 11 || !s.chars().all(|c| c.is_ascii_digit()) {
-            return false;
-        }
-        let digits: Vec<i32> = s.chars().map(|c| (c as u8 - b'0') as i32).collect();
-        let sum: i32 = (0u32..10).map(|i| digits[i as usize] * ((i + 1) as i32)).sum();
-        let rem = sum % 11;
-        let expected = if rem == 0 { 0 } else { 11 - rem };
-        expected != 10 && expected == digits[10]
+        iso7064_mod11_10(s)
     }
 
     // ════════════════════════════════════════════════════════════════

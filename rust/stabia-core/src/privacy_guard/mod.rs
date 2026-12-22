@@ -11,3 +11,5 @@ pub use rules_document::RulesDocument;
 pub use ml_tier::{MlSpan, IMlEntityDetector, MlLabelCategories};
 pub use privacy_session::{PrivacySession, PlaceholderEntry, SessionSummaryItem, RestoreResult, IReadOnlySession};
 pub use rule_loader::rules;
+pub mod detector;
+pub mod shield;

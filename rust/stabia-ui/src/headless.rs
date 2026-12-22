@@ -6,7 +6,10 @@ use std::sync::Arc;
 
 use serde_json::json;
 
+use stabia_core::agents::extensions::Hooks;
 use stabia_core::agents::{Agent, AgentEvent, AgentSink, SendOutcome};
+use stabia_core::compressor::squeeze::Squeezer;
+use stabia_core::privacy_guard::shield::{Shield, Shielded};
 use stabia_core::free_router::FreeRouter;
 use stabia_core::jobs::builtin_tools::{register_builtins, shell_program};
 use stabia_core::jobs::ToolRegistry;
@@ -75,6 +78,8 @@ pub async fn run(job: Headless) -> Result<bool, String> {
     let trusted = policy.trust() == TrustState::Trusted;
     let mut tools = ToolRegistry::new(root.clone());
     register_builtins(&mut tools);
+    let shield = Arc::new(Shield::open(&home)?);
+    let provider = Arc::new(Shielded::new(provider, shield));
     let mut agent = Agent::new(
         provider,
         tools,
@@ -83,7 +88,10 @@ pub async fn run(job: Headless) -> Result<bool, String> {
         Arc::new(Printer(job.format == "stream-json")),
         system_prompt(&root, trusted),
     )
-    .with_max_turns(job.max_turns);
+    .with_max_turns(job.max_turns)
+    .with_hooks(Hooks::load(&home)?)
+    .with_squeezer(Arc::new(Squeezer::open(&home)?))
+    .with_mcp(home.join("mcp.json"));
     let result = agent.send(job.prompt, Default::default()).await.map_err(|e| e.to_string())?;
     let usage = agent.usage();
     match job.format.as_str() {

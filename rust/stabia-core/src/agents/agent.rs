@@ -2,23 +2,30 @@
 //! gate, feed the results back, until it answers. Ported from the core of the C#
 //! `Agent.SendCoreAsync`.
 //!
-//! Compaction here is one summary of everything, simpler than the C# one.
-//! Not ported: sub-agents, hooks, skills, `ask_user`/`exit_plan_mode`, steering, mail, and
-//! the retries for local models.
+//! Compaction here is one summary of everything, and sub-agents are one level deep, run one at a
+//! time: both simpler than the C# ones. Not ported: steering, mail, background agents, and the
+//! retries for local models.
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use futures::StreamExt;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use super::extensions::{mcp_tools, Hooks, Host};
+use crate::compressor::squeeze::Squeezer;
+use crate::jobs::builtin_tools::register_builtins;
 use crate::jobs::{ToolRegistry, ToolStatus};
+use crate::jobs::Tool;
 use crate::llm::{
     ChatMessage, ChatRole, LlmProvider, LlmResponse, LlmStreamChunk, LlmUsage, ProviderError,
     StopReason, ToolCall, ToolDefinition, UsageStats,
 };
-use crate::permissions::{PermissionGate, PermissionOutcome, PermissionPolicy};
+use crate::permissions::{EditMode, PermissionGate, PermissionOutcome, PermissionPolicy};
 
 const STUCK_REPEATS: u32 = 3;
 const MAX_TOOL_USE_MISMATCHES: u32 = 2;
@@ -30,6 +37,10 @@ pub const CUT_OFF_MARKER: &str = "\n\n[reply cut off at the output limit]";
 /// Compacted when the last request filled this part of the window.
 const COMPACT_AT: f64 = 0.8;
 const TODO: &str = "todo_write";
+const ASK: &str = "ask_user";
+const LEAVE_PLAN: &str = "exit_plan_mode";
+const TASK: &str = "task";
+const SUB_AGENT_TURNS: usize = 30;
 
 const COMPACT_PROMPT: &str = "Summarise this conversation so that the work can go on from the summary alone. \
 Keep: what was asked, what was decided, the files read or changed and why, what was tried and failed, \
@@ -89,6 +100,32 @@ pub struct Agent {
     context_window: Option<u64>,
     /// Size of the last request.
     last_input: u64,
+    host: Option<Arc<dyn Host>>,
+    hooks: Hooks,
+    squeezer: Option<Arc<Squeezer>>,
+    /// Servers to start before the first turn.
+    mcp: Option<PathBuf>,
+    /// Sub-agents do not start further ones.
+    delegates: bool,
+}
+
+/// A sub-agent's work is shown, its words are not: they go back to the one that asked.
+struct Quiet(Arc<dyn AgentSink>);
+
+impl AgentSink for Quiet {
+    fn event(&self, event: AgentEvent) {
+        if !matches!(event, AgentEvent::Text(_) | AgentEvent::Thinking(_) | AgentEvent::Tasks(_) | AgentEvent::Compacted) {
+            self.0.event(event);
+        }
+    }
+}
+
+fn own_definition(name: &str, description: &str, properties: Value, required: &[&str]) -> ToolDefinition {
+    ToolDefinition {
+        name: name.into(),
+        description: description.into(),
+        parameters: serde_json::json!({"type": "object", "properties": properties, "required": required}),
+    }
 }
 
 fn todo_definition() -> ToolDefinition {
@@ -144,7 +181,39 @@ impl Agent {
             usage: UsageStats::default(),
             context_window: None,
             last_input: 0,
+            host: None,
+            hooks: Hooks::default(),
+            squeezer: None,
+            mcp: None,
+            delegates: true,
         }
+    }
+
+    /// Lets the agent ask questions and present its plans.
+    pub fn with_host(mut self, host: Arc<dyn Host>) -> Self {
+        self.host = Some(host);
+        self
+    }
+
+    pub fn with_hooks(mut self, hooks: Hooks) -> Self {
+        self.hooks = hooks;
+        self
+    }
+
+    /// Shortens tool outputs before the model reads them.
+    pub fn with_squeezer(mut self, squeezer: Arc<Squeezer>) -> Self {
+        self.squeezer = Some(squeezer);
+        self
+    }
+
+    /// The MCP servers listed in this file are started before the first turn.
+    pub fn with_mcp(mut self, file: PathBuf) -> Self {
+        self.mcp = Some(file);
+        self
+    }
+
+    pub fn add_tool(&mut self, tool: Box<dyn Tool>) {
+        self.tools.register(tool);
     }
 
     /// Compact by itself before the conversation no longer fits.
@@ -241,6 +310,29 @@ impl Agent {
             .collect();
         // A stable order keeps the provider's prompt cache usable.
         definitions.push(todo_definition());
+        if self.delegates {
+            definitions.push(own_definition(
+                TASK,
+                "Hand a self-contained job to a sub-agent with a fresh context: a wide search, a review. It \
+                 sees only the prompt you write and answers with its findings.",
+                serde_json::json!({"description": {"type": "string"}, "prompt": {"type": "string"}}),
+                &["description", "prompt"],
+            ));
+        }
+        if self.host.is_some() {
+            definitions.push(own_definition(
+                ASK,
+                "Ask the user when only they can decide. Offer the likely answers.",
+                serde_json::json!({"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}}}),
+                &["question"],
+            ));
+            definitions.push(own_definition(
+                LEAVE_PLAN,
+                "In plan mode, present the finished plan for approval. Nothing can be changed before it is approved.",
+                serde_json::json!({"plan": {"type": "string"}}),
+                &["plan"],
+            ));
+        }
         definitions.sort_by(|a, b| a.name.cmp(&b.name));
         definitions
     }
@@ -256,6 +348,11 @@ impl Agent {
             if let Err(e) = self.compact(cancel.clone()).await {
                 self.sink.event(AgentEvent::Notice(format!("could not compact: {e}")));
             }
+        }
+        if let Some(file) = self.mcp.take() {
+            let (found, problems) = mcp_tools(&file).await;
+            found.into_iter().for_each(|tool| self.tools.register(tool));
+            problems.into_iter().for_each(|p| self.sink.event(AgentEvent::Notice(p)));
         }
         self.messages.push(ChatMessage::user(prompt));
         let tools = self.tool_definitions();
@@ -312,6 +409,9 @@ impl Agent {
                 } else {
                     SendOutcome::Completed
                 };
+                if self.delegates {
+                    self.hooks.stop(self.policy.root()).await;
+                }
                 return Ok(SendResult { text, outcome });
             }
 
@@ -446,7 +546,10 @@ impl Agent {
             ok,
             output: output.clone(),
         });
-        clip(output)
+        match &self.squeezer {
+            Some(squeezer) => clip(squeezer.squeeze(&call.name, &call.arguments, output)),
+            None => clip(output),
+        }
     }
 
     /// The only way a tool is run.
@@ -464,11 +567,24 @@ impl Agent {
             self.sink.event(AgentEvent::Tasks(tasks));
             return (true, answer);
         }
+        if let (ASK | LEAVE_PLAN, Some(host)) = (call.name.as_str(), &self.host) {
+            return self.consult(host.as_ref(), call).await;
+        }
+        if call.name == TASK && self.delegates {
+            let prompt = call.arguments["prompt"].as_str().unwrap_or_default().to_string();
+            return match self.delegate(prompt).await {
+                Ok(text) => (true, text),
+                Err(e) => (false, format!("the sub-agent failed: {e}")),
+            };
+        }
         if self.tools.get(&call.name).is_none() {
             return (false, format!("unknown tool: {}", call.name));
         }
         if !call.arguments.is_object() {
             return (false, "the arguments were not a JSON object".into());
+        }
+        if let Err(reason) = self.hooks.before(self.policy.root(), &call.name, &call.arguments).await {
+            return (false, reason);
         }
         let mut args = call.arguments.clone();
         let requests = self.policy.requests_for(&call.name, &mut args);
@@ -482,10 +598,67 @@ impl Agent {
         match self.tools.run_approved(&call.name, &args, approved).await {
             Ok(job) => {
                 let ok = job.status != ToolStatus::Failed;
-                (ok, job.output.or(job.error).unwrap_or_default())
+                let mut output = job.output.or(job.error).unwrap_or_default();
+                if let Some(said) = self.hooks.after(self.policy.root(), &call.name, ok, &output).await {
+                    output.push_str(&format!("\n[hook] {said}"));
+                }
+                (ok, output)
             }
             Err(e) => (false, e.to_string()),
         }
+    }
+
+    /// The tools that are a question to the user. They change nothing by themselves.
+    async fn consult(&self, host: &dyn Host, call: &ToolCall) -> (bool, String) {
+        if call.name == ASK {
+            let question = call.arguments["question"].as_str().unwrap_or_default();
+            let options: Vec<String> = call.arguments["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|o| o.as_str().map(str::to_string))
+                .collect();
+            return match host.ask(question, &options).await {
+                Some(answer) => (true, format!("The user answered: {answer}")),
+                None => (false, "The user dismissed the question.".into()),
+            };
+        }
+        if self.policy.edits() != EditMode::Plan {
+            return (false, "Not in plan mode: go on with the work.".into());
+        }
+        let plan = call.arguments["plan"].as_str().unwrap_or_default();
+        let options = ["Yes, and accept edits".to_string(), "Yes, ask before each change".to_string(), "No, keep planning".to_string()];
+        let answer = host.ask(&format!("Proceed with this plan?\n\n{plan}"), &options).await;
+        let mode = match answer.as_deref() {
+            Some(a) if a == options[0] => EditMode::AcceptEdits,
+            Some(a) if a == options[1] => EditMode::AlwaysAsk,
+            Some(a) if a != options[2] => return (false, format!("The user did not approve yet and said: {a}")),
+            _ => return (false, "The user wants to keep planning.".into()),
+        };
+        self.policy.set_edits(mode);
+        (true, "The plan is approved. Carry it out.".into())
+    }
+
+    /// Runs a job in a fresh context, under the same permissions. Boxed, as the loop calls itself.
+    fn delegate(&self, prompt: String) -> Pin<Box<dyn Future<Output = Result<String, ProviderError>> + Send + '_>> {
+        Box::pin(async move {
+            let mut tools = ToolRegistry::new(self.policy.root().to_path_buf());
+            register_builtins(&mut tools);
+            let system = self.messages.iter().find(|m| m.role == ChatRole::System).map_or("", |m| m.content.as_str());
+            let mut child = Agent::new(
+                Arc::clone(&self.provider),
+                tools,
+                Arc::clone(&self.policy),
+                Arc::clone(&self.gate),
+                Arc::new(Quiet(Arc::clone(&self.sink))),
+                format!("{system}\n\nYou are a sub-agent: do the job you are given and report what you found."),
+            )
+            .with_max_turns(SUB_AGENT_TURNS)
+            .with_hooks(self.hooks.clone());
+            child.delegates = false;
+            child.squeezer = self.squeezer.clone();
+            child.send(prompt, CancellationToken::new()).await.map(|r| r.text)
+        })
     }
 
     async fn summarise_at_cap(&mut self, tools: &[ToolDefinition], cancel: &CancellationToken) -> String {

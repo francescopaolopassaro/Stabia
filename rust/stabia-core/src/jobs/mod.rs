@@ -8,7 +8,7 @@ mod process_runner;
 pub mod builtin_tools;
 
 pub use tool::*;
-pub use tool_registry::ToolRegistry;
+pub use tool_registry::{RunResult, Tool, ToolRegistry};
 pub use exec_context::ExecContext;
 
 /// Alias for compatibility with code that references `JobContext`.

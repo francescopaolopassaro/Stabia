@@ -1,6 +1,7 @@
 //! The agent engine.
 
 mod agent;
+pub mod extensions;
 #[cfg(test)]
 mod tests;
 

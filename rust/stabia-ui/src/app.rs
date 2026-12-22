@@ -9,13 +9,17 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use crossterm::event::{
-    DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, EventStream, KeyCode,
+    KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use futures::StreamExt;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
+use stabia_core::agents::extensions::{find_skills, Hooks, Host, SkillTool};
 use stabia_core::agents::{Agent, AgentEvent, AgentSink, SendOutcome, SendResult};
+use stabia_core::compressor::squeeze::{CodeMode, Squeezer, TERSE};
+use stabia_core::privacy_guard::shield::{Shield, Shielded};
 use stabia_core::free_router::FreeRouter;
 use stabia_core::jobs::builtin_tools::{register_builtins, shell_program};
 use stabia_core::jobs::ToolRegistry;
@@ -23,8 +27,8 @@ use stabia_core::llm::catalog::{create_provider, presets, ProviderConfig, Provid
 use stabia_core::llm::providers::FreeRouterProvider;
 use stabia_core::llm::{ChatMessage, LlmProvider, ProviderError};
 use stabia_core::permissions::{
-    Approver, EditMode, PermissionChoice, PermissionGate, PermissionPolicy, PermissionRequest, PermissionRulesStore,
-    TrustState,
+    Approver, EditMode, PermissionChoice, PermissionGate, PermissionKind, PermissionPolicy, PermissionRequest,
+    PermissionRulesStore, TrustState,
 };
 
 use crate::dock::{Stats, Tab};
@@ -53,6 +57,8 @@ pub struct Options {
 pub(crate) enum Msg {
     Agent(u64, AgentEvent),
     Ask(u64, PermissionRequest, bool, oneshot::Sender<PermissionChoice>),
+    /// The agent wants to be told something.
+    Question(u64, String, Vec<String>, oneshot::Sender<Option<String>>),
     Done(u64, Box<Agent>, Result<SendResult, ProviderError>),
     Info(String),
     Error(String),
@@ -86,6 +92,34 @@ impl Mode {
     pub fn is_secret(&self) -> bool {
         matches!(self, Mode::Field { left, .. } if left.is_empty())
     }
+}
+
+/// What a click or Enter on a button does.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum Action {
+    Dock(Tab),
+    Chat(usize),
+    Key(u8),
+    Mode(EditMode),
+    Trust(bool),
+    Allow(PermissionKind),
+    Forget(PermissionKind, String),
+    Privacy,
+    PrivacyRule(String),
+    Compression,
+    Terse,
+    Code,
+    Compact,
+    Model(String),
+}
+
+/// A question of the agent waiting in front of the composer.
+pub(crate) struct Question {
+    pub chat: u64,
+    pub text: String,
+    pub options: Vec<String>,
+    pub selected: usize,
+    reply: oneshot::Sender<Option<String>>,
 }
 
 pub(crate) struct Ask {
@@ -199,6 +233,15 @@ impl AgentSink for Sink {
 struct Asker(u64, mpsc::UnboundedSender<Msg>);
 
 #[async_trait]
+impl Host for Asker {
+    async fn ask(&self, question: &str, options: &[String]) -> Option<String> {
+        let (reply, answer) = oneshot::channel();
+        self.1.send(Msg::Question(self.0, question.to_string(), options.to_vec(), reply)).ok()?;
+        answer.await.ok().flatten()
+    }
+}
+
+#[async_trait]
 impl Approver for Asker {
     async fn ask(&self, request: &PermissionRequest, offer_trust: bool) -> PermissionChoice {
         let (reply, answer) = oneshot::channel();
@@ -232,7 +275,7 @@ pub(crate) struct Chat {
 
 /// The argument that says what a tool call is about.
 fn title(name: &str, arguments: &serde_json::Value) -> String {
-    let main = ["command", "file", "path", "pattern", "url", "source", "directory"]
+    let main = ["command", "file", "path", "pattern", "url", "source", "directory", "description", "question", "name"]
         .iter()
         .find_map(|k| arguments[k].as_str());
     let shown = match name {
@@ -250,6 +293,10 @@ fn title(name: &str, arguments: &serde_json::Value) -> String {
         "delete_file" => "Delete",
         "rename_file" => "Rename",
         "todo_write" => "Tasks",
+        "task" => "Agent",
+        "ask_user" => "Question",
+        "exit_plan_mode" => "Plan",
+        "skill" => "Skill",
         other => other,
     };
     match main {
@@ -376,6 +423,16 @@ pub(crate) struct App {
     pub input: Input,
     pub mode: Mode,
     pub asks: VecDeque<Ask>,
+    pub questions: VecDeque<Question>,
+    pub shield: Arc<Shield>,
+    pub squeezer: Arc<Squeezer>,
+    /// Where the buttons of the last frame are.
+    pub hits: Vec<(ratatui::layout::Rect, Action)>,
+    /// The keyboard is on the dock, among these rows.
+    pub dock_focus: bool,
+    pub dock_row: usize,
+    pub dock_rows: Vec<Action>,
+    pub mouse: bool,
     /// A wizard or `/freerouter` task is running.
     pub working: bool,
     pub started: Instant,
@@ -474,18 +531,47 @@ impl App {
         );
         let mut tools = ToolRegistry::new(self.root.clone());
         register_builtins(&mut tools);
+        let home = settings::home();
+        let trusted = policy.trust() == TrustState::Trusted;
+        let mut skill_folders = vec![home.join("skills")];
+        if trusted {
+            skill_folders.push(self.root.join(".stabia").join("skills"));
+        }
+        let skills = find_skills(&skill_folders);
+        if !skills.is_empty() {
+            tools.register(Box::new(SkillTool::new(skills)));
+        }
+        let hooks = Hooks::load(&home);
+        let problem = hooks.as_ref().err().cloned();
         let provider_name = provider.display_name().to_string();
         let model = provider.model_id().to_string();
         let window = if provider.provider_id() == "free-router" { self.router.suggested_window() } else { DEFAULT_WINDOW };
-        let agent = Agent::new(
+        // Everything that goes to a model passes through the shield.
+        let provider: Arc<dyn LlmProvider> = Arc::new(Shielded::new(provider, Arc::clone(&self.shield)));
+        let mut prompt = system_prompt(&self.root, trusted);
+        if self.squeezer.config().enabled && self.squeezer.config().terse {
+            prompt.push_str("\n\n");
+            prompt.push_str(TERSE);
+        }
+        let mut agent = Agent::new(
             provider,
             tools,
             Arc::clone(&policy),
             Arc::new(PermissionGate::new(Asker(id, self.tx.clone()))),
             Arc::new(Sink(id, self.tx.clone())),
-            system_prompt(&self.root, policy.trust() == TrustState::Trusted),
+            prompt,
         )
-        .with_context_window(window);
+        .with_context_window(window)
+        .with_host(Arc::new(Asker(id, self.tx.clone())))
+        .with_hooks(hooks.unwrap_or_default())
+        .with_squeezer(Arc::clone(&self.squeezer));
+        if !cfg!(test) {
+            agent = agent.with_mcp(home.join("mcp.json"));
+        }
+        let mut stats = Stats::new(window);
+        if let Some(problem) = &problem {
+            stats.log(problem);
+        }
         Chat {
             id,
             agent: Some(Box::new(agent)),
@@ -497,7 +583,7 @@ impl App {
             model,
             tokens: (0, 0),
             turn: Instant::now(),
-            stats: Stats::new(window),
+            stats,
             session: None,
             title: String::new(),
         }
@@ -632,6 +718,10 @@ impl App {
                 self.end_intro();
                 self.asks.push_back(Ask { chat, request, offer_trust, reply, since: Instant::now(), scroll: 0, selected: 0 });
             }
+            Msg::Question(chat, text, options, reply) => {
+                self.end_intro();
+                self.questions.push_back(Question { chat, text, options, selected: 0, reply });
+            }
             Msg::Done(id, agent, result) => {
                 let Some(at) = self.chats.iter().position(|c| c.id == id) else {
                     return;
@@ -648,6 +738,7 @@ impl App {
                     }
                 }
                 self.asks.retain(|a| a.chat != id);
+                self.questions.retain(|q| q.chat != id);
                 self.save(at);
             }
             Msg::Info(text) => self.info(text),
@@ -705,6 +796,196 @@ impl App {
         }
     }
 
+    /// The question of the tab in front, if it has one.
+    pub fn question(&self) -> Option<&Question> {
+        self.questions.iter().find(|q| q.chat == self.id)
+    }
+
+    fn reply(&mut self, answer: Option<String>) {
+        let id = self.id;
+        let Some(at) = self.questions.iter().position(|q| q.chat == id) else {
+            return;
+        };
+        let question = self.questions.remove(at).expect("just found");
+        self.push(Entry::Info(match &answer {
+            Some(a) => format!("You answered: {a}"),
+            None => "Question dismissed.".into(),
+        }));
+        let _ = question.reply.send(answer);
+    }
+
+    /// Keys of a question; `false` for those that write an answer of one's own.
+    fn question_key(&mut self, key: KeyEvent) -> bool {
+        let id = self.id;
+        let typed = !self.input.text.is_empty();
+        let Some(question) = self.questions.iter_mut().find(|q| q.chat == id) else {
+            return false;
+        };
+        let count = question.options.len();
+        match key.code {
+            KeyCode::Up if !typed && count > 0 => question.selected = question.selected.saturating_sub(1),
+            KeyCode::Down if !typed && count > 0 => question.selected = (question.selected + 1).min(count - 1),
+            KeyCode::Enter if key.modifiers.is_empty() => {
+                let answer = match (typed, question.options.get(question.selected)) {
+                    (false, Some(option)) => Some(option.clone()),
+                    (false, None) => return true,
+                    (true, _) => Some(self.input.take(false)),
+                };
+                self.reply(answer);
+            }
+            KeyCode::Char(c @ '1'..='9') if !typed && usize::from(c as u8 - b'1') < count => {
+                let answer = question.options[usize::from(c as u8 - b'1')].clone();
+                self.reply(Some(answer));
+            }
+            KeyCode::Esc => self.reply(None),
+            KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete | KeyCode::Left | KeyCode::Right => return false,
+            _ => return false,
+        }
+        true
+    }
+
+    /// Does what a button or a function key stands for.
+    pub fn act(&mut self, action: Action) {
+        let kept = |result: Result<(), String>| result.err();
+        let problem = match action {
+            Action::Dock(tab) => {
+                self.dock_tab = tab;
+                self.dock_shown = true;
+                self.dock_row = 0;
+                None
+            }
+            Action::Chat(at) => {
+                if at < self.chats.len() {
+                    self.active = at;
+                }
+                None
+            }
+            Action::Key(n) => {
+                self.function_key(n);
+                None
+            }
+            Action::Mode(mode) => {
+                self.set_mode(mode);
+                None
+            }
+            Action::Trust(yes) => {
+                let trust = if yes { TrustState::Trusted } else { TrustState::Untrusted };
+                self.policy.rules().set_trust(self.policy.root(), trust).err().map(|e| e.to_string())
+            }
+            Action::Allow(kind) => {
+                let root = self.policy.root().display().to_string();
+                self.policy.grant_rule(kind, &root).err()
+            }
+            Action::Forget(kind, pattern) => {
+                self.policy.rules().remove(self.policy.root(), kind, &pattern).err().map(|e| e.to_string())
+            }
+            Action::Privacy => kept(self.shield.change(|c| c.enabled = !c.enabled)),
+            Action::PrivacyRule(name) => kept(self.shield.change(|c| {
+                match c.disabled.iter().position(|d| *d == name) {
+                    Some(at) => {
+                        c.disabled.remove(at);
+                    }
+                    None => c.disabled.push(name),
+                }
+            })),
+            Action::Compression => kept(self.squeezer.change(|c| c.enabled = !c.enabled)),
+            Action::Terse => {
+                let result = self.squeezer.change(|c| c.terse = !c.terse);
+                self.info("Short answers apply to new conversations (/clear or a new tab).");
+                kept(result)
+            }
+            Action::Code => kept(self.squeezer.change(|c| {
+                c.code = match c.code {
+                    CodeMode::Off => CodeMode::Comments,
+                    CodeMode::Comments => CodeMode::Skeleton,
+                    CodeMode::Skeleton => CodeMode::Off,
+                }
+            })),
+            Action::Compact => {
+                self.compact();
+                None
+            }
+            Action::Model(name) => {
+                commands::run(self, &format!("/model {name}"));
+                None
+            }
+        };
+        if let Some(problem) = problem {
+            self.error(problem);
+        }
+    }
+
+    fn show(&mut self, tab: Tab, focus: bool) {
+        self.act(Action::Dock(tab));
+        self.dock_focus = focus;
+    }
+
+    fn function_key(&mut self, n: u8) {
+        match n {
+            1 => self.info(commands::HELP),
+            2 => self.act(Action::Dock(if self.dock_shown { self.dock_tab.step(1) } else { self.dock_tab })),
+            3 => self.show(Tab::Agent, false),
+            4 => self.show(Tab::Permissions, true),
+            5 => {
+                self.dock_shown = !self.dock_shown;
+                self.dock_focus &= self.dock_shown;
+            }
+            6 => self.active = (self.active + 1) % self.chats.len(),
+            7 => self.show(Tab::Tasks, false),
+            8 => self.show(Tab::Models, true),
+            9 => {
+                let provider = self.default_provider();
+                if let Err(e) = self.new_tab(&provider, None) {
+                    self.error(e);
+                }
+            }
+            10 => self.cycle_mode(),
+            11 => commands::run(self, "/dock"),
+            12 => commands::run(self, "/export"),
+            _ => {}
+        }
+    }
+
+    fn dock_key(&mut self, key: KeyEvent) -> bool {
+        match key.code {
+            KeyCode::Up => self.dock_row = self.dock_row.saturating_sub(1),
+            KeyCode::Down => self.dock_row = (self.dock_row + 1).min(self.dock_rows.len().saturating_sub(1)),
+            KeyCode::Left => self.act(Action::Dock(self.dock_tab.step(-1))),
+            KeyCode::Right => self.act(Action::Dock(self.dock_tab.step(1))),
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                if let Some(action) = self.dock_rows.get(self.dock_row).cloned() {
+                    self.act(action);
+                }
+            }
+            KeyCode::Esc => self.dock_focus = false,
+            KeyCode::F(_) => return false,
+            _ => {
+                // Typing goes back to the prompt.
+                self.dock_focus = false;
+                return false;
+            }
+        }
+        true
+    }
+
+    fn click(&mut self, mouse: MouseEvent) {
+        match mouse.kind {
+            MouseEventKind::ScrollUp => self.scroll += 3,
+            MouseEventKind::ScrollDown => self.scroll = self.scroll.saturating_sub(3),
+            MouseEventKind::Down(MouseButton::Left) => {
+                // Nothing behind an approval can be pressed.
+                if !self.asks.is_empty() || self.intro.is_some() {
+                    return;
+                }
+                let at = ratatui::layout::Position::new(mouse.column, mouse.row);
+                if let Some(action) = self.hits.iter().rev().find(|(r, _)| r.contains(at)).map(|h| h.1.clone()) {
+                    self.act(action);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The commands matching what is being typed; empty when there is no menu.
     pub fn matches(&self) -> Vec<(&'static str, &'static str)> {
         let typed = self.input.text.as_str();
@@ -722,6 +1003,7 @@ impl App {
         let id = self.id;
         let (mine, others): (VecDeque<Ask>, VecDeque<Ask>) = std::mem::take(&mut self.asks).into_iter().partition(|a| a.chat == id);
         self.asks = others;
+        self.questions.retain(|q| q.chat != id);
         for ask in mine {
             let _ = ask.reply.send(PermissionChoice::Deny);
         }
@@ -815,6 +1097,23 @@ impl App {
             }
             _ => {}
         }
+        if let KeyCode::F(n) = key.code {
+            // Shift+F8 and Shift+F9 arrive as such, or as F20 and F21 from older terminals.
+            let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+            match (n, shift) {
+                (8, true) | (20, _) => self.act(Action::Privacy),
+                (9, true) | (21, _) => self.act(Action::Compression),
+                (2, true) => self.act(Action::Dock(self.dock_tab.step(-1))),
+                _ => self.function_key(n),
+            }
+            return;
+        }
+        if self.dock_focus && self.dock_shown && self.dock_key(key) {
+            return;
+        }
+        if self.question().is_some() && self.question_key(key) {
+            return;
+        }
         let menu = self.matches();
         if !menu.is_empty() {
             let at = self.menu.min(menu.len() - 1);
@@ -843,11 +1142,6 @@ impl App {
         }
         let before = self.input.text.clone();
         match key.code {
-            KeyCode::F(2) => self.dock_shown = !self.dock_shown,
-            KeyCode::F(3) => {
-                self.dock_tab = self.dock_tab.next();
-                self.dock_shown = true;
-            }
             KeyCode::Char('?') if self.input.text.is_empty() && self.mode == Mode::Chat => self.info(commands::HELP),
             KeyCode::Esc if self.mode != Mode::Chat && !self.working => {
                 self.mode = Mode::Chat;
@@ -870,6 +1164,7 @@ impl App {
     fn event(&mut self, event: Event) {
         match event {
             Event::Key(key) => self.key(key),
+            Event::Mouse(mouse) => self.click(mouse),
             Event::Paste(text) if self.asks.is_empty() && self.intro.is_none() => {
                 self.input.insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
             }
@@ -888,6 +1183,11 @@ impl App {
         let provider = provider_for(&chosen, options.model.as_deref(), options.base_url.as_deref(), &router, &saved)
             .map_err(anyhow::Error::msg)?;
         let (tx, rx) = mpsc::unbounded_channel();
+        // Tests must not read or write the user's settings.
+        let shield = if cfg!(test) { Shield::new(Default::default()) } else { Shield::open(&home) };
+        let shield = Arc::new(shield.map_err(anyhow::Error::msg)?);
+        let squeezer = if cfg!(test) { Ok(Squeezer::default()) } else { Squeezer::open(&home) };
+        let squeezer = Arc::new(squeezer.map_err(anyhow::Error::msg)?);
         // Tests must not write among the user's conversations.
         let store = if cfg!(test) { None } else { sessions::Store::open(&home).ok() };
         let mut app = Self {
@@ -903,6 +1203,14 @@ impl App {
             input: Input::default(),
             mode: Mode::Chat,
             asks: VecDeque::new(),
+            questions: VecDeque::new(),
+            shield,
+            squeezer,
+            hits: Vec::new(),
+            dock_focus: false,
+            dock_row: 0,
+            dock_rows: Vec::new(),
+            mouse: true,
             working: false,
             started: Instant::now(),
             intro: None,
@@ -938,7 +1246,7 @@ pub async fn run(options: Options) -> anyhow::Result<()> {
         update::in_background(app.tx.clone());
     }
     let mut terminal = ratatui::init();
-    let _ = crossterm::execute!(std::io::stdout(), EnableBracketedPaste);
+    let _ = crossterm::execute!(std::io::stdout(), EnableBracketedPaste, EnableMouseCapture);
     // What was typed to start the program is not for the program.
     while crossterm::event::poll(Duration::ZERO).unwrap_or(false) {
         let _ = crossterm::event::read();
@@ -982,7 +1290,7 @@ pub async fn run(options: Options) -> anyhow::Result<()> {
         }
     }
     updates.abort();
-    let _ = crossterm::execute!(std::io::stdout(), DisableBracketedPaste);
+    let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
     result
 }
@@ -1073,7 +1381,7 @@ mod tests {
     async fn the_menu_completes_commands_and_the_docks_switch() {
         let (mut app, _rx) = app();
         app.input.insert("/mo");
-        assert_eq!(app.matches().len(), 2);
+        assert_eq!(app.matches().len(), 3);
         assert!(screen(&mut app, 130, 40).contains("/model"));
         press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Tab);
@@ -1084,8 +1392,44 @@ mod tests {
             crate::dock::refresh(&mut app);
             assert!(screen(&mut app, 140, 40).contains(tab.name()), "{tab:?}");
         }
-        press(&mut app, KeyCode::F(2));
-        assert!(!screen(&mut app, 140, 40).contains("F3 next"));
+        press(&mut app, KeyCode::F(5));
+        assert!(!screen(&mut app, 140, 40).contains("F5 hide"));
+    }
+
+    #[tokio::test]
+    async fn permissions_are_changed_from_their_dock() {
+        let (mut app, _rx) = app();
+        press(&mut app, KeyCode::F(4));
+        assert!(screen(&mut app, 140, 44).contains("Granted rules"));
+        press(&mut app, KeyCode::Down);
+        screen(&mut app, 140, 44);
+        assert_eq!(app.dock_rows[app.dock_row], Action::Mode(EditMode::AcceptEdits));
+        // A click on a button of the strip.
+        let (rect, _) = app.hits.iter().find(|h| h.1 == Action::Dock(Tab::Tokens)).cloned().unwrap();
+        app.click(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(app.dock_tab, Tab::Tokens);
+    }
+
+    #[tokio::test]
+    async fn a_question_is_answered_by_number_or_in_ones_own_words() {
+        let (mut app, _rx) = app();
+        for (keys, expected) in [("2", "blue"), ("teal", "teal")] {
+            let (reply, mut answer) = oneshot::channel();
+            app.message(Msg::Question(app.id, "Which colour?".into(), vec!["red".into(), "blue".into()], reply));
+            assert!(screen(&mut app, 100, 30).contains("Which colour?"));
+            for c in keys.chars() {
+                press(&mut app, KeyCode::Char(c));
+            }
+            if keys.len() > 1 {
+                press(&mut app, KeyCode::Enter);
+            }
+            assert_eq!(answer.try_recv().unwrap().unwrap(), expected);
+        }
     }
 
     #[tokio::test]

@@ -13,3 +13,4 @@ pub use code_compressor::{CodeCompressor, CodeCompressionLevel};
 pub use structured_compressor::StructuredCompressor;
 pub use context_compressor::{ContextCompressor, ContextFilePatterns};
 pub use comment_stripper::{CommentStripper, Dialect, StripResult};
+pub mod squeeze;

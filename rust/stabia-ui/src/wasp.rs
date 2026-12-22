@@ -28,14 +28,23 @@ pub type View = [f32; 4];
 pub const WHOLE: View = [20.0, 40.0, 360.0, 440.0];
 pub const HEAD: View = [52.0, 52.0, 296.0, 284.0];
 
+/// The face it makes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mood {
+    /// Nothing to do: calm, blinking.
+    #[default]
+    Idle,
+    /// Concentrated: brows down, eyes narrowed, a light going round them.
+    Working,
+    /// Looking at the user: wide amber eyes, open mouth, a question mark.
+    Waiting,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Pose {
     /// Seconds since the start: drives floating, flapping and pulsing.
     pub time: f32,
-    /// Wings beat faster.
-    pub busy: bool,
-    /// Eyes turn yellow: it is waiting for an answer.
-    pub asking: bool,
+    pub mood: Mood,
 }
 
 enum Shape {
@@ -254,7 +263,11 @@ fn sparkles(c: &mut Canvas, pose: Pose) {
 }
 
 fn wings(c: &mut Canvas, pose: Pose) {
-    let beat = (pose.time * if pose.busy { 38.0 } else { 9.0 }).sin() * 0.16;
+    let beat = (pose.time * match pose.mood {
+        Mood::Working => 38.0,
+        Mood::Waiting => 16.0,
+        Mood::Idle => 7.0,
+    }).sin() * 0.16;
     for side in [-1.0f32, 1.0] {
         for (dx, dy, rx, ry, tilt) in [(122.0, 318.0, 70.0, 30.0, 0.38), (108.0, 366.0, 54.0, 22.0, -0.12)] {
             let angle = side * -(tilt + beat);
@@ -360,20 +373,57 @@ fn head(c: &mut Canvas, pose: Pose) {
     let glass = Shape::Polygon(visor.clone());
     c.plate(visor, Paint::Flat(BLUE_DARK));
     let pulse = 0.5 + 0.5 * (pose.time * 2.6).sin();
-    let (rim, iris) = if pose.asking { (AMBER, YELLOW_LIGHT) } else { (BLUE, CYAN) };
-    for x in [156.0, 244.0] {
-        c.fill_within(circle(x, 226.0, 28.0), Paint::Flat(iris), 0.18 + 0.2 * pulse, Some(&glass));
-        c.flat(circle(x, 226.0, 21.0), mix(rim, iris, pulse * 0.6));
-        c.flat(circle(x, 226.0, 14.0), iris);
-        c.flat(circle(x - 4.0, 221.0, 6.0), WHITE);
-        c.flat(circle(x + 6.0, 233.0, 3.0), WHITE);
+    match pose.mood {
+        Mood::Idle => {
+            // A blink of a fifth of a second every four seconds.
+            let shut = pose.time % 4.0 > 3.8;
+            for x in [156.0, 244.0] {
+                if shut {
+                    let mut lid = vec![(x - 20.0, 224.0)];
+                    quad(&mut lid, (x, 240.0), (x + 20.0, 224.0));
+                    c.flat(Shape::Line(lid, 8.0), CYAN);
+                    continue;
+                }
+                c.fill_within(circle(x, 226.0, 28.0), Paint::Flat(CYAN), 0.18 + 0.2 * pulse, Some(&glass));
+                c.flat(circle(x, 226.0, 21.0), mix(BLUE, CYAN, pulse * 0.6));
+                c.flat(circle(x, 226.0, 14.0), CYAN);
+                c.flat(circle(x - 4.0, 221.0, 6.0), WHITE);
+                c.flat(circle(x + 6.0, 233.0, 3.0), WHITE);
+            }
+        }
+        Mood::Working => {
+            for (x, side) in [(156.0, -1.0f32), (244.0, 1.0)] {
+                c.fill_within(ellipse(x, 230.0, 27.0, 12.0, 0.0), Paint::Flat(WHITE), 0.95, Some(&glass));
+                let turn = pose.time * 7.0 * side;
+                c.flat(circle(x + turn.cos() * 15.0, 230.0 + turn.sin() * 5.0, 8.0), BLUE);
+                // Brows drawn down towards the middle.
+                c.flat(Shape::Line(vec![(x + side * 30.0, 196.0), (x - side * 22.0, 216.0)], 11.0), INK);
+            }
+            let scan = 200.0 + (pose.time * 1.3).fract() * 56.0;
+            c.fill_within(Shape::Line(vec![(110.0, scan), (290.0, scan)], 7.0), Paint::Flat(CYAN), 0.45, Some(&glass));
+        }
+        Mood::Waiting => {
+            for x in [156.0, 244.0] {
+                c.fill_within(circle(x, 226.0, 34.0), Paint::Flat(YELLOW), 0.25 + 0.35 * pulse, Some(&glass));
+                c.flat(circle(x, 226.0, 27.0), YELLOW);
+                c.flat(circle(x, 228.0, 13.0), INK);
+                c.flat(circle(x - 6.0, 219.0, 8.0), WHITE);
+            }
+        }
     }
-    let scan = 226.0 + (pose.time * 2.4).sin() * 24.0;
-    c.fill_within(Shape::Line(vec![(110.0, scan), (290.0, scan)], 6.0), Paint::Flat([125, 211, 252]), 0.3, Some(&glass));
 
-    let mut smile = vec![(168.0, 280.0)];
-    quad(&mut smile, (200.0, 306.0), (232.0, 280.0));
-    c.flat(Shape::Line(smile, 7.0), INK);
+    match pose.mood {
+        Mood::Idle => {
+            let mut smile = vec![(168.0, 280.0)];
+            quad(&mut smile, (200.0, 306.0), (232.0, 280.0));
+            c.flat(Shape::Line(smile, 7.0), INK);
+        }
+        Mood::Working => c.flat(Shape::Line(vec![(176.0, 292.0), (224.0, 286.0)], 9.0), INK),
+        Mood::Waiting => {
+            c.flat(ellipse(200.0, 293.0, 19.0, 22.0, 0.0), INK);
+            c.flat(ellipse(200.0, 303.0, 11.0, 9.0, 0.0), BLUSH);
+        }
+    }
 
     // Roman helmet: blue dome, cheek guards, yellow crest, brow band, phoenix and rivets.
     let mut dome = vec![(84.0, 206.0)];
@@ -413,6 +463,18 @@ fn head(c: &mut Canvas, pose: Pose) {
     }
 }
 
+/// A big question mark in a bubble, bouncing by the head.
+fn question(c: &mut Canvas, pose: Pose) {
+    let y = 108.0 + (pose.time * 5.0).sin() * 8.0;
+    c.flat(circle(316.0, y, 46.0), INK);
+    c.flat(circle(316.0, y, 41.0), YELLOW);
+    let mut mark = vec![(300.0, y - 12.0)];
+    curve(&mut mark, (300.0, y - 36.0), (338.0, y - 34.0), (334.0, y - 10.0));
+    quad(&mut mark, (316.0, y), (316.0, y + 9.0));
+    c.flat(Shape::Line(mark, 11.0), INK);
+    c.flat(circle(316.0, y + 26.0, 7.0), INK);
+}
+
 fn draw(width: usize, height: usize, view: View, pose: Pose) -> Canvas {
     let mut canvas = Canvas::new(width, height, view);
     canvas.shift = (0.0, (pose.time * 1.5).sin() * 4.0);
@@ -421,6 +483,9 @@ fn draw(width: usize, height: usize, view: View, pose: Pose) -> Canvas {
     head(&mut canvas, pose);
     canvas.shift = (0.0, 0.0);
     sparkles(&mut canvas, pose);
+    if pose.mood == Mood::Waiting {
+        question(&mut canvas, pose);
+    }
     canvas
 }
 
@@ -469,13 +534,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn each_mood_has_its_own_face() {
+        let face = |mood| {
+            let canvas = draw(24, 22, HEAD, Pose { time: 0.4, mood });
+            (0..22).flat_map(|y| (0..24).map(move |x| (x, y))).map(|(x, y)| canvas.pixel(x, y)).collect::<Vec<_>>()
+        };
+        let differing = |a: Mood, b: Mood| face(a).into_iter().zip(face(b)).filter(|(a, b)| a != b).count();
+        // Enough to be told apart at the size of the avatar.
+        assert!(differing(Mood::Idle, Mood::Working) > 40);
+        assert!(differing(Mood::Idle, Mood::Waiting) > 80);
+        assert!(differing(Mood::Working, Mood::Waiting) > 80);
+    }
+
     /// `STABIA_DUMP=dir cargo test -p stabia-ui -- --ignored dump` writes the wasp as PPM images.
     #[test]
     #[ignore = "writes images to look at"]
     fn dump() {
         let dir = std::path::PathBuf::from(std::env::var("STABIA_DUMP").expect("STABIA_DUMP"));
-        for (name, w, h, view) in [("whole", 120, 92, WHOLE), ("small", 26, 22, HEAD)] {
-            let canvas = draw(w, h, view, Pose { time: 0.4, ..Default::default() });
+        let moods = [("idle", Mood::Idle), ("working", Mood::Working), ("waiting", Mood::Waiting)];
+        for (name, mood, w, h) in moods.iter().flat_map(|(n, m)| [(format!("{n}-big"), *m, 148, 142), (format!("{n}-small"), *m, 24, 22)]) {
+            let canvas = draw(w, h, HEAD, Pose { time: 0.4, mood });
             let mut ppm = format!("P6 {w} {h} 255\n").into_bytes();
             for y in 0..h {
                 for x in 0..w {

@@ -7,7 +7,7 @@ use stabia_core::free_router::wizard::Criteria;
 use stabia_core::llm::catalog::presets;
 use stabia_core::permissions::{EditMode, TrustState};
 
-use crate::app::{provider_for, App, Mode, Msg};
+use crate::app::{Action, Entry, provider_for, App, Mode, Msg};
 use crate::dock::Tab;
 use crate::settings::{self, Provider, Settings};
 
@@ -23,6 +23,11 @@ pub const MENU: &[(&str, &str)] = &[
     ("/compact", "summarise to free room"),
     ("/resume", "saved conversations"),
     ("/tab", "new or close a tab"),
+    ("/privacy", "hide personal data from the model"),
+    ("/squeeze", "shorten tool output"),
+    ("/export", "save the conversation as markdown"),
+    ("/mouse", "on or off"),
+    ("/skills", "what skills there are"),
     ("/update", "install the latest version"),
     ("/wasp", "see the entrance again"),
     ("/quit", "leave"),
@@ -36,7 +41,12 @@ Commands
   /mode [always-ask | accept-edits | plan | auto]
   /trust [yes | no]         whether this folder is trusted
   /clear                    forget the conversation
-  /dock [agent|tasks|tokens|changes|shell|router|models|system|log|off]
+  /dock [name|off]          open a dock
+  /privacy [on|off|add NAME REGEX|allow VALUE|reload]
+  /squeeze [on|off|code off|comments|skeleton|terse|reload]
+  /export [FILE]            the conversation as markdown
+  /mouse on | off           off to select text freely
+  /skills                   the skills found
   /compact                  summarise the conversation to free room
   /resume [N]               this folder's saved conversations
   /tab [PROVIDER [MODEL]] | /tab close
@@ -46,8 +56,10 @@ Commands
 Keys
   Enter send · Alt+Enter new line · Up/Down history · PageUp/PageDown scroll
   Shift+Tab next mode · Esc stop the turn · Ctrl+C twice to quit
-  F2 show or hide the docks · F3 next dock
-  Ctrl+T new tab · Alt+1..9 go to a tab";
+  F1 help · F2 next dock (Shift+F2 back) · F3 agent · F4 permissions · F5 hide the panel
+  F6 next tab · F7 tasks · F8 models · F9 new tab · F10 mode · F12 export
+  Shift+F8 PrivacyGuard · Shift+F9 compression · Alt+1..9 go to a tab
+  Everything in the panel and the bars can be clicked; Shift+drag selects text";
 
 pub fn mode_name(mode: EditMode) -> &'static str {
     match mode {
@@ -118,7 +130,30 @@ pub(crate) fn run(app: &mut App, line: &str) {
             }
         },
         "/freerouter" => free_router(app, line[command.len()..].trim()),
-        "/compact" | "/compress" => app.compact(),
+        "/compact" => app.compact(),
+        "/privacy" => privacy(app, &rest, line),
+        "/squeeze" | "/compress" => squeeze(app, &rest),
+        "/export" => export(app, line[command.len()..].trim()),
+        "/mouse" => {
+            app.mouse = first != "off";
+            let out = &mut std::io::stdout();
+            let _ = if app.mouse {
+                crossterm::execute!(out, crossterm::event::EnableMouseCapture)
+            } else {
+                crossterm::execute!(out, crossterm::event::DisableMouseCapture)
+            };
+            app.info(format!("Mouse {}.", if app.mouse { "on" } else { "off" }));
+        }
+        "/skills" => {
+            let folders = [crate::settings::home().join("skills"), app.root.join(".stabia").join("skills")];
+            let found = stabia_core::agents::extensions::find_skills(&folders);
+            let lines: Vec<String> = found.iter().map(|s| format!("  {} — {}", s.name, s.description)).collect();
+            app.info(if lines.is_empty() {
+                format!("No skill yet: add NAME/SKILL.md under {}", folders[0].display())
+            } else {
+                lines.join("\n")
+            });
+        }
         "/resume" => resume(app, &first),
         "/tab" if first == "close" => app.close_tab(),
         "/tab" => {
@@ -140,6 +175,90 @@ pub(crate) fn run(app: &mut App, line: &str) {
             });
         }
         _ => app.error(format!("Unknown command {command}: /help lists them.")),
+    }
+}
+
+fn privacy(app: &mut App, rest: &[&str], line: &str) {
+    let result = match rest {
+        ["on"] => app.shield.change(|c| c.enabled = true),
+        ["off"] => app.shield.change(|c| c.enabled = false),
+        ["reload"] => app.shield.reload(),
+        ["allow", ..] => {
+            let value = line.split_once("allow").map_or("", |p| p.1).trim().to_string();
+            app.shield.change(|c| c.allow.push(value))
+        }
+        ["add", name, ..] => {
+            let pattern = line.split_once(name).map_or("", |p| p.1).trim().to_string();
+            if pattern.is_empty() {
+                Err("/privacy add NAME REGEX".into())
+            } else {
+                let category = name.to_string();
+                app.shield.change(|c| c.rules.push(stabia_core::privacy_guard::shield::CustomRule { category, pattern }))
+            }
+        }
+        _ => {
+            app.act(Action::Dock(Tab::Privacy));
+            Ok(())
+        }
+    };
+    match result {
+        Ok(()) => app.info(format!("PrivacyGuard is {}.", if app.shield.enabled() { "on" } else { "off" })),
+        Err(e) => app.error(e),
+    }
+}
+
+fn squeeze(app: &mut App, rest: &[&str]) {
+    use stabia_core::compressor::squeeze::CodeMode;
+    let result = match rest {
+        ["on"] => app.squeezer.change(|c| c.enabled = true),
+        ["off"] => app.squeezer.change(|c| c.enabled = false),
+        ["reload"] => app.squeezer.reload(),
+        ["terse"] => return app.act(Action::Terse),
+        ["code", mode] => {
+            let mode = match *mode {
+                "off" => CodeMode::Off,
+                "comments" => CodeMode::Comments,
+                "skeleton" => CodeMode::Skeleton,
+                _ => return app.error("/squeeze code off | comments | skeleton"),
+            };
+            app.squeezer.change(|c| c.code = mode)
+        }
+        _ => {
+            app.act(Action::Dock(Tab::Compress));
+            Ok(())
+        }
+    };
+    match result {
+        Ok(()) => app.info(format!("Compression is {}.", if app.squeezer.config().enabled { "on" } else { "off" })),
+        Err(e) => app.error(e),
+    }
+}
+
+fn export(app: &mut App, file: &str) {
+    let mut text = format!("# {}\n\n{} · {}\n", if app.title.is_empty() { "Stabia" } else { &app.title }, app.provider_name, app.model);
+    for entry in &app.entries {
+        match entry {
+            Entry::User(t) => text.push_str(&format!("\n## You\n\n{t}\n")),
+            Entry::Assistant(t) => text.push_str(&format!("\n## Stabia\n\n{t}\n")),
+            Entry::Tool { title, output, .. } => text.push_str(&format!("\n**{title}**\n\n````\n{output}\n````\n")),
+            _ => {}
+        }
+    }
+    let name = if file.is_empty() {
+        format!("stabia-{}.md", chrono::Local::now().format("%Y%m%d-%H%M%S"))
+    } else {
+        file.to_string()
+    };
+    let path = app.root.join(name);
+    // Never over a file that is already there.
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()));
+    match written {
+        Ok(()) => app.info(format!("Exported to {}", path.display())),
+        Err(e) => app.error(format!("could not export to {}: {e}", path.display())),
     }
 }
 

@@ -11,10 +11,10 @@ use unicode_width::UnicodeWidthChar;
 
 use stabia_core::permissions::{EditMode, TrustState};
 
-use crate::app::{App, Entry, Mode};
+use crate::app::{Action, App, Entry, Mode};
 use crate::dock;
 use crate::markdown;
-use crate::wasp::{self, Pose};
+use crate::wasp::{self, Mood, Pose};
 
 const FLY: Duration = Duration::from_millis(2200);
 const SHRINK: Duration = Duration::from_millis(800);
@@ -177,8 +177,18 @@ fn avatar(area: Rect) -> Option<Rect> {
     Some(Rect::new(area.right() - width - 1, area.y, width, height))
 }
 
+fn mood(app: &App) -> Mood {
+    if !app.asks.is_empty() || !app.questions.is_empty() || app.mode != Mode::Chat && !app.working {
+        Mood::Waiting
+    } else if app.busy() {
+        Mood::Working
+    } else {
+        Mood::Idle
+    }
+}
+
 fn pose(app: &App) -> Pose {
-    Pose { time: app.started.elapsed().as_secs_f32(), busy: app.busy(), asking: !app.asks.is_empty() }
+    Pose { time: app.started.elapsed().as_secs_f32(), mood: mood(app) }
 }
 
 /// 5 x 5 letters of the name.
@@ -240,7 +250,7 @@ fn entrance(frame: &mut Frame, app: &App, elapsed: Duration) {
     at.width = stage.width.saturating_sub(away);
     at.y = (i32::from(stage.y) + bob).max(0) as u16;
     at = at.intersection(area);
-    wasp::render(frame.buffer_mut(), at, wasp::WHOLE, Pose { busy: true, ..pose(app) });
+    wasp::render(frame.buffer_mut(), at, wasp::WHOLE, Pose { mood: Mood::Idle, ..pose(app) });
     if elapsed > Duration::from_millis(900) {
         let y = stage.bottom();
         let rows = name(frame, area, y);
@@ -270,10 +280,10 @@ fn shrink(frame: &mut Frame, app: &App, elapsed: Duration) {
     let start = Rect::new(area.x, area.y, area.width, area.height.saturating_sub(5));
     let view = std::array::from_fn(|i| wasp::WHOLE[i] + (wasp::HEAD[i] - wasp::WHOLE[i]) * t);
     let rect = between(start, corner, t).intersection(area);
-    wasp::render(frame.buffer_mut(), rect, view, Pose { busy: true, ..pose(app) });
+    wasp::render(frame.buffer_mut(), rect, view, Pose { mood: Mood::Idle, ..pose(app) });
 }
 
-const DOCK_WIDTH: u16 = 34;
+const DOCK_WIDTH: u16 = 40;
 
 /// The narrow window's title beside the wasp.
 fn header(frame: &mut Frame, app: &App, area: Rect) {
@@ -287,8 +297,10 @@ fn header(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 /// The open conversations, when there is more than one.
-fn tab_bar(frame: &mut Frame, app: &App, area: Rect) {
+fn tab_bar(frame: &mut Frame, app: &mut App, area: Rect) {
     let mut spans = vec![Span::raw(" ")];
+    let mut hits = Vec::new();
+    let mut x = area.x + 1;
     for (i, chat) in app.chats.iter().enumerate() {
         let state = if app.asks.iter().any(|a| a.chat == chat.id) {
             "?"
@@ -304,10 +316,54 @@ fn tab_bar(frame: &mut Frame, app: &App, area: Rect) {
         } else {
             style(SKY)
         };
-        spans.push(Span::styled(format!(" {} {state} {title} ", i + 1), look));
+        let label = format!(" {} {state} {title} ", i + 1);
+        let width = Span::raw(label.as_str()).width() as u16;
+        hits.push((Rect::new(x, area.y, width, 1).intersection(area), Action::Chat(i)));
+        x += width + 1;
+        spans.push(Span::styled(label, look));
         spans.push(Span::raw(" "));
     }
+    spans.push(Span::styled(" + F9 ", style(MUTED)));
+    hits.push((Rect::new(x, area.y, 6, 1).intersection(area), Action::Key(9)));
+    app.hits.extend(hits);
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// The function keys, which can also be clicked.
+fn keys_bar(frame: &mut Frame, app: &mut App, area: Rect) {
+    const KEYS: [(u8, &str); 10] = [
+        (1, "Help"), (2, "Dock"), (3, "Agent"), (4, "Perms"), (5, "Panel"),
+        (6, "Tab"), (7, "Tasks"), (8, "Models"), (9, "New"), (10, "Mode"),
+    ];
+    let guards = [
+        ("S-F8 Privacy", app.shield.enabled(), Action::Privacy),
+        ("S-F9 Squeeze", app.squeezer.config().enabled, Action::Compression),
+    ];
+    let mut x = area.x;
+    let mut put = |frame: &mut Frame, app: &mut App, key: &str, label: &str, look: Style, action: Action| {
+        let width = (key.len() + label.len() + 2) as u16;
+        if x + width > area.right() {
+            return;
+        }
+        let rect = Rect::new(x, area.y, width, 1);
+        let line = Line::from(vec![
+            Span::styled(key.to_string(), style(YELLOW).add_modifier(Modifier::BOLD)),
+            Span::styled(format!(" {label} "), look),
+        ]);
+        frame.render_widget(Paragraph::new(line), rect);
+        app.hits.push((rect, action));
+        x += width;
+    };
+    for (n, label) in KEYS {
+        let look = Style::new().fg(Color::White).bg(Color::Rgb(30, 58, 110));
+        put(frame, app, &format!("F{n}"), label, look, Action::Key(n));
+    }
+    for (label, on, action) in guards {
+        let (key, name) = label.split_once(' ').unwrap_or((label, ""));
+        let look = if on { Style::new().fg(Color::Black).bg(GREEN) } else { style(MUTED) };
+        put(frame, app, key, name, look, action);
+    }
+    put(frame, app, "F12", "Export", style(MUTED), Action::Key(12));
 }
 
 fn footer(frame: &mut Frame, app: &App, area: Rect) {
@@ -328,7 +384,7 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn working(app: &App) -> Line<'static> {
-    if !app.asks.is_empty() {
+    if !app.asks.is_empty() || !app.questions.is_empty() {
         return Line::styled("✻ Waiting for your answer…", style(YELLOW));
     }
     if app.busy() {
@@ -387,6 +443,40 @@ fn approval(frame: &mut Frame, app: &App, column: Rect, above: u16) {
         let hint = Rect::new(rect.x + 2, rect.bottom() - 1, rect.width.saturating_sub(4), 1);
         frame.render_widget(Paragraph::new(" PageUp/PageDown to read it all ").style(style(RED)), hint);
     }
+    frame.render_widget(Paragraph::new(choices), bottom);
+}
+
+/// A question of the agent, above the composer: choose, or write an answer.
+fn question(frame: &mut Frame, app: &App, column: Rect, above: u16) {
+    let Some(question) = app.question() else {
+        return;
+    };
+    let inside = usize::from(column.width.saturating_sub(4));
+    let body: Vec<Line> = wrap(&question.text, inside).into_iter().map(|r| Line::raw(format!(" {r}"))).collect();
+    let mut choices: Vec<Line> = question
+        .options
+        .iter()
+        .enumerate()
+        .map(|(i, option)| {
+            let (mark, look) = if i == question.selected { ("❯", style(SKY)) } else { (" ", Style::new()) };
+            Line::styled(format!(" {mark} {}. {}", i + 1, clean(option).replace('\n', " ")), look)
+        })
+        .collect();
+    choices.push(Line::styled(" …or write your answer below · Esc to dismiss", style(MUTED)));
+    let footer = choices.len() as u16;
+    let height = (body.len() as u16 + footer + 3).min(above).max(5.min(above));
+    let rect = Rect::new(column.x, above.saturating_sub(height), column.width, height);
+    let outline = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(style(YELLOW))
+        .title(" Stabia asks ");
+    let inner = outline.inner(rect);
+    frame.render_widget(Clear, rect);
+    frame.render_widget(outline, rect);
+    let [top, _, bottom] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(1), Constraint::Length(footer)]).areas(inner);
+    let most = (body.len() as u16).saturating_sub(top.height);
+    frame.render_widget(Paragraph::new(body).scroll((most, 0)), top);
     frame.render_widget(Paragraph::new(choices), bottom);
 }
 
@@ -466,7 +556,10 @@ fn composer(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn interface(frame: &mut Frame, app: &mut App, with_avatar: bool) {
-    let area = frame.area();
+    let full = frame.area();
+    app.hits.clear();
+    // The bottom row is for the function keys.
+    let area = Rect { height: full.height.saturating_sub(1), ..full };
     let corner = avatar(area);
     // Wide: a column on the right, the wasp above the docks. Narrow: the wasp in a header.
     let side = app.dock_shown && area.width >= 110 && corner.is_some();
@@ -491,6 +584,13 @@ fn interface(frame: &mut Frame, app: &mut App, with_avatar: bool) {
     if let Some(corner) = corner {
         if with_avatar {
             wasp::render(frame.buffer_mut(), corner, wasp::HEAD, pose(app));
+            let (word, color) = match mood(app) {
+                Mood::Idle => (" ready ", GREEN),
+                Mood::Working => (" working ", SKY),
+                Mood::Waiting => (" your turn ", YELLOW),
+            };
+            let label = Rect::new(corner.x, corner.bottom().saturating_sub(1), corner.width, 1);
+            frame.render_widget(Paragraph::new(Span::styled(word, Style::new().fg(Color::Black).bg(color))).centered(), label);
         }
     }
     let head = if side { 0 } else { corner.map_or(2, |c| c.height) };
@@ -522,6 +622,8 @@ fn interface(frame: &mut Frame, app: &mut App, with_avatar: bool) {
     composer(frame, app, input);
     footer(frame, app, foot);
     menu(frame, app, main, input.y);
+    question(frame, app, main, input.y);
+    keys_bar(frame, app, Rect::new(full.x, full.bottom().saturating_sub(1), full.width, 1).intersection(full));
     approval(frame, app, main, input.y);
 }
 
