@@ -198,11 +198,11 @@ impl ContextCompressor {
         files: &[(String, String)], // (path, content)
         config: Option<&ContextFilePatterns>,
     ) -> CompressionResult {
-        let config = config.unwrap_or_else(|| &Self::default_config());
+        let defaults = Self::default_config();
+        let config = config.unwrap_or(&defaults);
         
         let mut compiled_parts = Vec::new();
         let mut total_original_bytes = 0usize;
-        let mut file_entries = Vec::new();
 
         for (path, content) in files {
             total_original_bytes += content.len();
@@ -219,14 +219,6 @@ impl ContextCompressor {
             // Compute rough token count
             let est_tokens = content.len() / 4; // ~4 bytes/token average
             
-            let entry = FileContextEntry {
-                file_path: path.clone(),
-                description,
-                key_topics,
-                is_instructional,
-                estimated_tokens: est_tokens,
-            };
-            file_entries.push(entry);
 
             // Build a compact representation for this file
             let mut file_summary = String::new();
@@ -260,9 +252,9 @@ impl ContextCompressor {
             if !sections.is_empty() {
                 file_summary.push_str("\nKey Sections:\n");
                 for section in sections.iter().take(8) {
-                    file_summary.push_str(&format!("- {}\n", section.title));
-                    if !section.summary.is_empty() {
-                        file_summary.push_str(&format!("  Summary: {}\n", section.summary));
+                    file_summary.push_str(&format!("- {}\n", section.0));
+                    if !section.1.is_empty() {
+                        file_summary.push_str(&format!("  Summary: {}\n", section.1));
                     }
                 }
             }
@@ -277,11 +269,8 @@ impl ContextCompressor {
         };
 
         let mut result = CompressionResult::new(summary_text, "");
-        result.original_bytes = total_original_bytes;
+        result.original_tokens = total_original_bytes / 4;
         result.compute_tokens();
-
-        // Attach file entries
-        result.file_metadata = file_entries;
 
         result
     }
@@ -291,12 +280,8 @@ impl ContextCompressor {
         files: &[(String, String)],
         patterns: Option<&[String]>,
     ) -> Vec<String> {
-        let task_patterns = patterns.unwrap_or(&[
-            "TODO".into(),
-            "FIXME".into(),
-            "HACK".into(),
-            "XXX".into(),
-        ]);
+        let defaults: [String; 4] = ["TODO", "FIXME", "HACK", "XXX"].map(String::from);
+        let task_patterns = patterns.unwrap_or(&defaults);
 
         let mut all_tasks = Vec::new();
 
@@ -368,11 +353,11 @@ impl ContextCompressor {
         focus_areas: &[&str],
         config: Option<&ContextFilePatterns>,
     ) -> CompressionResult {
-        let config = config.unwrap_or_else(|| &Self::default_config());
+        let defaults = Self::default_config();
+        let config = config.unwrap_or(&defaults);
 
         let mut filtered_parts = Vec::new();
         let mut total_original_bytes = 0usize;
-        let mut file_entries = Vec::new();
 
         for (path, content) in files {
             total_original_bytes += content.len();
@@ -393,13 +378,6 @@ impl ContextCompressor {
 
             let key_topics = extract_key_topics(&relevant_text);
 
-            file_entries.push(FileContextEntry {
-                file_path: path.clone(),
-                description: describe_file(path, &relevant_text),
-                key_topics,
-                is_instructional,
-                estimated_tokens: relevant_text.len() / 4,
-            });
 
             filtered_parts.push(format!(
                 "# {}\nRelevance: {:.0}%\n\n{}",
@@ -412,9 +390,8 @@ impl ContextCompressor {
         let summary_text = filtered_parts.join("\n\n---\n\n");
 
         let mut result = CompressionResult::new(summary_text, "");
-        result.original_bytes = total_original_bytes;
+        result.original_tokens = total_original_bytes / 4;
         result.compute_tokens();
-        result.file_metadata = file_entries;
 
         result
     }
@@ -468,7 +445,7 @@ impl ContextCompressor {
                 relevant.push(line.to_string());
 
                 // Look ahead for continuation
-                for next in &content.lines().skip(line_idx + 1).take(3) {
+                for next in content.lines().skip(line_idx + 1).take(3) {
                     relevant.push(next.to_string());
                     prev_context.clear();
                 }

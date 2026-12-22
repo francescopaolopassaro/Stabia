@@ -20,6 +20,8 @@ repository = "https://github.com/francescopaolopassaro/Stabia"
 # --- Runtime & async ---
 tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
+tokio-util = "0.7"
+desireeia = "0.4.9"
 futures = "0.3"
 async-trait = "0.1"
 

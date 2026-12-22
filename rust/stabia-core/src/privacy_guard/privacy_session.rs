@@ -31,7 +31,7 @@ pub struct RestoreResult {
 /// Read-only interface for a privacy session.
 pub trait IReadOnlySession {
     fn count(&self) -> usize;
-    fn get_entry(&self, placeholder: &str) -> Option<&PlaceholderEntry>;
+    fn get_entry(&self, placeholder: &str) -> Option<PlaceholderEntry>;
     fn get_all(&self) -> BTreeMap<String, PlaceholderEntry>;
     fn summary(&self) -> Vec<SessionSummaryItem>;
     fn restore(&self, text: &str) -> String;
@@ -125,8 +125,9 @@ impl PrivacySession {
                     }
                 }
             }
-            result.push(bytes[i] as char);
-            i += 1;
+            let Some(ch) = text[i..].chars().next() else { break };
+            result.push(ch);
+            i += ch.len_utf8();
         }
         result
     }
@@ -158,8 +159,9 @@ impl PrivacySession {
                     }
                 }
             }
-            result.push(bytes[i] as char);
-            i += 1;
+            let Some(ch) = text[i..].chars().next() else { break };
+            result.push(ch);
+            i += ch.len_utf8();
         }
         RestoreResult { text: result, restored_count: count }
     }
@@ -251,9 +253,9 @@ impl IReadOnlySession for PrivacySession {
         let inner = self.inner.lock().unwrap();
         inner.map.len()
     }
-    fn get_entry(&self, placeholder: &str) -> Option<&PlaceholderEntry> {
+    fn get_entry(&self, placeholder: &str) -> Option<PlaceholderEntry> {
         let inner = self.inner.lock().unwrap();
-        inner.map.get(placeholder)
+        inner.map.get(placeholder).cloned()
     }
     fn get_all(&self) -> BTreeMap<String, PlaceholderEntry> {
         let inner = self.inner.lock().unwrap();
@@ -296,8 +298,9 @@ impl IReadOnlySession for PrivacySession {
                     }
                 }
             }
-            result.push(bytes[i] as char);
-            i += 1;
+            let Some(ch) = text[i..].chars().next() else { break };
+            result.push(ch);
+            i += ch.len_utf8();
         }
         RestoreResult { text: result, restored_count: count }
     }
@@ -401,6 +404,10 @@ mod tests {
     #[test]
     fn test_restore_handles_missing_placeholders() {
         let session = PrivacySession::new();
+        session.add_or_get("Name", "Zoë");
+        assert_eq!(session.restore("città: [PG_1] è qui"), "città: Zoë è qui");
+        assert_eq!(session.restore_detailed("perché [PG_1]").text, "perché Zoë");
+        session.clear();
         // Only PG_1 was added, try restoring PG_99
         assert_eq!(session.restore("[PG_99]"), "[PG_99]");
     }

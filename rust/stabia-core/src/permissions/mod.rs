@@ -36,7 +36,7 @@ impl PermissionPolicy {
 }
 
 /// Categories of actions that may be performed by tools.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ActionKind {
     /// Reading file contents.
     Read,

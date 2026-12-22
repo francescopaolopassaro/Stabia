@@ -17,16 +17,16 @@
 
 use anyhow::anyhow;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use serde_json::Value;
 use tokio::fs;
-use tokio::io::{AsyncReadExt, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::time::timeout;
-use tokio::io::AsyncWriteExt;
 use walkdir::WalkDir;
 
 use super::exec_context::{AdmissionLevel, ExecContext, ProgressMessage};
@@ -48,36 +48,43 @@ const GREP_MAX_LINES: usize = 200;
 
 // ─── Helpers ────────────────────────────────────────────────────────────────────────────────────
 
-/// Check if a path is allowed by the context's permission policy.
+/// The real location of a path, which may not exist yet: links are followed and `..` is applied
+/// after following them, as the filesystem does.
+fn real_path(path: &Path) -> PathBuf {
+    let mut resolved = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            other => {
+                resolved.push(other);
+                if let Component::Normal(_) = other {
+                    if let Ok(real) = resolved.canonicalize() {
+                        resolved = real;
+                    }
+                }
+            }
+        }
+    }
+    resolved
+}
+
+/// Check that a path lies inside the context's allowed directories. An empty list allows all.
 fn check_permission(ctx: &ExecContext, path: &Path) -> anyhow::Result<()> {
     let allowed_paths = ctx.get_allowed_paths();
-    
-    // Resolve to absolute path first
-    let abs_path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        ctx.working_directory.join(path)
-    };
-
-    // Check against allowed paths
-    let has_permission = allowed_paths.iter().any(|ap| {
-        let abs_ap = ap.canonicalize().unwrap_or_else(|_| ap.clone());
-        abs_path.starts_with(&abs_ap)
-    });
-
-    if !has_permission && !allowed_paths.is_empty() {
+    let target = real_path(&ctx.working_directory.join(path));
+    if !allowed_paths.is_empty()
+        && !allowed_paths
+            .iter()
+            .any(|allowed| target.starts_with(real_path(&ctx.working_directory.join(allowed))))
+    {
         return Err(anyhow!(
             "Permission denied: path '{}' is outside allowed directories",
-            abs_path.display()
+            path.display()
         ));
     }
-
-    // If a permission policy exists, check tool admission level
-    if let Some(policy) = ctx.get_permission_policy() {
-        // Allow any file operation when policy permits
-        let _ = policy.get_admission_level("file_read"); // just to verify policy exists
-    }
-
     Ok(())
 }
 
@@ -145,15 +152,6 @@ async fn resolve_path(ctx: &ExecContext, file_arg: &Value, mode: &str) -> anyhow
                 return Err(anyhow!("File not found: '{}'", resolved.display()));
             }
         }
-        "write" | "append" => {
-            // For write, only check parent exists
-            if let Some(parent) = resolved.parent() {
-                if !parent.exists() {
-                    return Err(anyhow!("Parent directory does not exist: '{}'", 
-                        parent.display()));
-                }
-            }
-        }
         "dir-list" | "dir-tree" => {
             if !resolved.exists() {
                 return Err(anyhow!("Directory not found: '{}'", resolved.display()));
@@ -169,13 +167,17 @@ async fn resolve_path(ctx: &ExecContext, file_arg: &Value, mode: &str) -> anyhow
 }
 
 /// Wrap a future with a timeout, returning an error on timeout.
-async fn timeout_future<D>(future: impl std::future::Future<Output = D>, dur: std::time::Duration) -> anyhow::Result<D>
+async fn timeout_future<T, E>(
+    future: impl std::future::Future<Output = Result<T, E>>,
+    dur: Duration,
+) -> anyhow::Result<T>
 where
-    D: std::marker::Send + 'static,
+    E: Into<anyhow::Error>,
 {
     timeout(dur, future)
         .await
         .map_err(|_| anyhow!("Operation timed out after {:.0}s", dur.as_secs()))?
+        .map_err(Into::into)
 }
 
 // ─── FileRead ───────────────────────────────────────────────────────────────────────────────────
@@ -183,6 +185,7 @@ where
 #[derive(Debug, Clone)]
 pub struct FileRead;
 
+#[async_trait]
 impl Tool for FileRead {
     fn name(&self) -> &str { "file_read" }
 
@@ -216,7 +219,7 @@ impl Tool for FileRead {
     }
 
     async fn execute(&self, args: &Value, ctx: &ExecContext) -> anyhow::Result<RunResult> {
-        let file_path = resolve_path(ctx, args, "read")?;
+        let file_path = resolve_path(ctx, args, "read").await?;
         let input = args.to_string();
 
         let max_size = arg_usize(args, "max_size")?.unwrap_or(usize::MAX);
@@ -270,6 +273,7 @@ impl Tool for FileRead {
 #[derive(Debug, Clone)]
 pub struct FileWrite;
 
+#[async_trait]
 impl Tool for FileWrite {
     fn name(&self) -> &str { "file_write" }
 
@@ -309,7 +313,7 @@ impl Tool for FileWrite {
     }
 
     async fn execute(&self, args: &Value, ctx: &ExecContext) -> anyhow::Result<RunResult> {
-        let file_path = resolve_path(ctx, args, "write")?;
+        let file_path = resolve_path(ctx, args, "write").await?;
         let input = args.to_string();
 
         let content = arg_str(args, "content")
@@ -335,12 +339,14 @@ impl Tool for FileWrite {
         let write_result = if mode == "append" {
             // Use tokio::fs::OpenOptions for append (create + append)
             use tokio::fs::OpenOptions;
-            use std::io::Result as IoResult;
             let mut opts = OpenOptions::new();
             opts.create(true).append(true);
-            let file = opts.open(&file_path).await?;
+            let mut file = opts.open(&file_path).await?;
             use tokio::io::AsyncWriteExt;
-            file.write_all(content.as_bytes()).await
+            match file.write_all(content.as_bytes()).await {
+                Ok(()) => file.flush().await,
+                Err(e) => Err(e),
+            }
         } else {
             fs::write(&file_path, content.as_bytes()).await
         };
@@ -370,6 +376,7 @@ impl Tool for FileWrite {
 #[derive(Debug, Clone)]
 pub struct FileReplace;
 
+#[async_trait]
 impl Tool for FileReplace {
     fn name(&self) -> &str { "file_replace" }
 
@@ -420,7 +427,7 @@ impl Tool for FileReplace {
     }
 
     async fn execute(&self, args: &Value, ctx: &ExecContext) -> anyhow::Result<RunResult> {
-        let file_path = resolve_path(ctx, args, "write")?;
+        let file_path = resolve_path(ctx, args, "write").await?;
         let input = args.to_string();
 
         let replacements = args.get("replacements")
@@ -518,6 +525,7 @@ impl Tool for FileReplace {
 #[derive(Debug, Clone)]
 pub struct ShellExecute;
 
+#[async_trait]
 impl Tool for ShellExecute {
     fn name(&self) -> &str { "shell_execute" }
 
@@ -571,7 +579,7 @@ impl Tool for ShellExecute {
         let input = args.to_string();
 
         let background = args.get("background").and_then(|v| v.as_bool()).unwrap_or(false);
-        let timeout_secs = arg_usize(args, "timeout_seconds").unwrap_or(None).map(Duration::from_secs);
+        let timeout_secs = arg_usize(args, "timeout_seconds").unwrap_or(None).map(|secs| Duration::from_secs(secs as u64));
         
         // Parse command: split into program and args
         let (program, mut extra_args) = shell_split(command_str);
@@ -638,7 +646,7 @@ impl ShellExecute {
             cmd.env(k, v);
         }
 
-        let child = cmd.spawn().map_err(|e| {
+        let mut child = cmd.spawn().map_err(|e| {
             anyhow!("Failed to spawn '{}' for background: {}", spec.program, e)
         })?;
 
@@ -691,8 +699,6 @@ where
 ///   `ls -la /tmp` → ("ls", ["-la", "/tmp"])
 ///   `git commit -m "hello world"` → ("git commit", ["-m", "hello world"])
 fn shell_split(command: &str) -> (String, Vec<String>) {
-    use std::str::CharIndices;
-
     // Try single-word executable first, then fall back to parsing with quotes
     let trimmed = command.trim();
     
@@ -715,11 +721,10 @@ fn shell_split(command: &str) -> (String, Vec<String>) {
 fn quote_split(command: &str) -> (String, Vec<String>) {
     let mut words = Vec::new();
     let mut current = String::new();
-    let mut chars = command.char_indices().peekable();
     let mut in_single = false;
     let mut in_double = false;
 
-    while let Some((idx, ch)) = chars.next() {
+    for ch in command.chars() {
         match ch {
             '\'' if !in_double => {
                 in_single = !in_single;
@@ -736,7 +741,6 @@ fn quote_split(command: &str) -> (String, Vec<String>) {
             c => {
                 current.push(c);
             }
-            _ => {}
         }
     }
     if !current.is_empty() {
@@ -746,7 +750,7 @@ fn quote_split(command: &str) -> (String, Vec<String>) {
     if words.is_empty() {
         (String::new(), vec![])
     } else {
-        (words[0].clone(), words[1..].iter().map(String::from).collect())
+        (words[0].clone(), words[1..].to_vec())
     }
 }
 
@@ -755,6 +759,7 @@ fn quote_split(command: &str) -> (String, Vec<String>) {
 #[derive(Debug, Clone)]
 pub struct HttpGet;
 
+#[async_trait]
 impl Tool for HttpGet {
     fn name(&self) -> &str { "http_get" }
 
@@ -833,8 +838,8 @@ impl Tool for HttpGet {
         let mut header_map = HashMap::new();
         for (name, value) in resp.headers().iter() {
             header_map.insert(
-                name.as_str(),
-                value.to_str().unwrap_or("(non-text header)"),
+                name.as_str().to_string(),
+                value.to_str().unwrap_or("(non-text header)").to_string(),
             );
         }
 
@@ -871,6 +876,7 @@ impl Tool for HttpGet {
 #[derive(Debug, Clone)]
 pub struct HttpPost;
 
+#[async_trait]
 impl Tool for HttpPost {
     fn name(&self) -> &str { "http_post" }
 
@@ -988,8 +994,8 @@ impl Tool for HttpPost {
         let mut header_map = HashMap::new();
         for (name, value) in resp.headers().iter() {
             header_map.insert(
-                name.as_str(),
-                value.to_str().unwrap_or("(non-text header)"),
+                name.as_str().to_string(),
+                value.to_str().unwrap_or("(non-text header)").to_string(),
             );
         }
 
@@ -1021,6 +1027,7 @@ impl Tool for HttpPost {
 #[derive(Debug, Clone)]
 pub struct GlobSearch;
 
+#[async_trait]
 impl Tool for GlobSearch {
     fn name(&self) -> &str { "glob_search" }
 
@@ -1167,6 +1174,7 @@ fn resolve_root_path(ctx: &ExecContext, root: &Path) -> anyhow::Result<PathBuf> 
 #[derive(Debug, Clone)]
 pub struct GrepSearch;
 
+#[async_trait]
 impl Tool for GrepSearch {
     fn name(&self) -> &str { "grep_search" }
 
@@ -1319,7 +1327,7 @@ impl Tool for GrepSearch {
                     
                     // Add context lines
                     if context_lines > 0 && line_num > 0 {
-                        let start = line_num.saturating_sub(context_lines);
+                        let start = line_num.saturating_sub(context_lines as usize);
                         for i in start..line_num {
                             result.insert_str(0, &format!("{}:{}:{}\n", rel_path, i + 1, lines[i]));
                         }
@@ -1387,6 +1395,7 @@ fn collect_files_in_dir(dir: &Path, prefix: &str) -> anyhow::Result<Vec<PathBuf>
 #[derive(Debug, Clone)]
 pub struct DirList;
 
+#[async_trait]
 impl Tool for DirList {
     fn name(&self) -> &str { "dir_list" }
 
@@ -1487,8 +1496,9 @@ impl Tool for DirList {
                 };
 
                 let mod_time = format_mod_time(meta.modified());
-                let rel_name = entry.path().strip_prefix(&ctx.working_directory)
-                    .unwrap_or(entry.path())
+                let full_path = entry.path();
+                let rel_name = full_path.strip_prefix(&ctx.working_directory)
+                    .unwrap_or(&full_path)
                     .to_string_lossy()
                     .replace('\\', "/");
 
@@ -1545,8 +1555,9 @@ fn collect_dir_entries(
         }
 
         let indent = "  ".repeat(depth);
-        let rel_path = entry.path().strip_prefix(&ctx.working_directory)
-            .unwrap_or(entry.path())
+        let full_path = entry.path();
+        let rel_path = full_path.strip_prefix(&ctx.working_directory)
+            .unwrap_or(&full_path)
             .to_string_lossy()
             .replace('\\', "/");
 
@@ -1592,6 +1603,7 @@ fn format_mod_time(modified: std::result::Result<std::time::SystemTime, std::io:
 #[derive(Debug, Clone)]
 pub struct DirTree;
 
+#[async_trait]
 impl Tool for DirTree {
     fn name(&self) -> &str { "dir_tree" }
 
@@ -1737,9 +1749,10 @@ fn collect_tree(
 
     let all_children: Vec<_> = dirs_shown.iter().chain(files_shown.iter()).collect();
     
+    let total = all_children.len();
     let mut iter = all_children.into_iter().enumerate();
     while let Some((idx, entry)) = iter.next() {
-        let is_last_item = idx == all_children.len() - 1;
+        let is_last_item = idx == total - 1;
         let name = entry.file_name().to_string_lossy().to_string();
         let is_dir = entry.file_type()?.is_dir();
 
@@ -1781,6 +1794,7 @@ fn collect_tree(
 #[derive(Debug, Clone)]
 pub struct CreateDir;
 
+#[async_trait]
 impl Tool for CreateDir {
     fn name(&self) -> &str { "create_dir" }
 
@@ -1859,6 +1873,7 @@ impl Tool for CreateDir {
 #[derive(Debug, Clone)]
 pub struct DeleteFile;
 
+#[async_trait]
 impl Tool for DeleteFile {
     fn name(&self) -> &str { "delete_file" }
 
@@ -1934,6 +1949,7 @@ impl Tool for DeleteFile {
 #[derive(Debug, Clone)]
 pub struct RenameFile;
 
+#[async_trait]
 impl Tool for RenameFile {
     fn name(&self) -> &str { "rename_file" }
 
@@ -2028,3 +2044,20 @@ pub fn register_builtins(registry: &mut super::tool_registry::ToolRegistry) {
 }
 
 
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+
+    #[test]
+    fn inside_is_allowed_and_climbing_out_is_not() {
+        let root = std::env::temp_dir().join(format!("stabia-perm-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("work")).unwrap();
+        let ctx = ExecContext::new(root.join("work"));
+        assert!(check_permission(&ctx, Path::new("new.txt")).is_ok());
+        assert!(check_permission(&ctx, &root.join("work").join("a").join("b.txt")).is_ok());
+        assert!(check_permission(&ctx, Path::new("../secret.txt")).is_err());
+        assert!(check_permission(&ctx, Path::new("missing/../../secret.txt")).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

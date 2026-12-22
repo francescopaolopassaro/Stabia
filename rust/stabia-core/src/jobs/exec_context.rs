@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 /// Controls which users can invoke a tool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum AdmissionLevel {
     /// No one can use this tool yet — always ask user first.
     #[default]
@@ -32,12 +32,38 @@ pub struct FolderConfig {
     pub inherit: Option<bool>,
 }
 
+mod admission_hashmap {
+    use super::AdmissionLevel;
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::collections::HashMap;
+
+    pub fn serialize<S>(map: &HashMap<String, AdmissionLevel>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        use serde::ser::SerializeMap;
+        let mut seq = serializer.serialize_map(Some(map.len()))?;
+        for (k, v) in map {
+            seq.serialize_entry(k, v)?;
+        }
+        seq.end()
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<HashMap<String, AdmissionLevel>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let pairs: HashMap<String, AdmissionLevel> = HashMap::deserialize(deserializer)?;
+        Ok(pairs)
+    }
+}
+
 /// A collection of per-folder policies combined with session-wide defaults.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PermissionPolicy {
     #[serde(default)]
     pub folders: Vec<FolderConfig>,
-    #[serde(default)]
+    #[serde(default, with = "admission_hashmap")]
     pub default_level: HashMap<String, AdmissionLevel>,
 }
 
@@ -79,8 +105,18 @@ pub struct ProgressMessage {
     pub message: String,
 }
 
+/// Callback receiving the progress of a tool.
+#[derive(Clone)]
+pub struct ProgressSender(pub Arc<dyn Fn(&ProgressMessage) + Send + Sync>);
+
+impl std::fmt::Debug for ProgressSender {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ProgressSender")
+    }
+}
+
 /// Execution context for tool operations — working directory, environment variables, timeouts.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct ExecContext {
     /// Working directory for command execution.
     pub work_dir: PathBuf,
@@ -99,7 +135,7 @@ pub struct ExecContext {
     /// Directory where spill/output files go when a command's stdout/stderr exceed limits.
     pub output_dir: Option<PathBuf>,
     /// Callbacks raised when the tool reports progress or logs a line.
-    pub progress_sender: Arc<Mutex<Option<Box<dyn Send + Sync + Fn(&ProgressMessage)>>>>,
+    pub progress_sender: Arc<Mutex<Option<ProgressSender>>>,
     /// Whether this agent may spawn sub-agents.
     pub allow_spawning_agents: bool,
 }
@@ -126,7 +162,7 @@ impl ExecContext {
         }
 
         Self {
-            work_dir,
+            work_dir: work_dir.clone(),
             env_vars,
             timeout: Some(Duration::from_secs(60)),
             capture_output: true,
@@ -148,11 +184,13 @@ impl ExecContext {
     /// Set execution timeout.
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
+        self
     }
 
     /// Disable output capture.
     pub fn no_capture(mut self) -> Self {
         self.capture_output = false;
+        self
     }
 
     /// Get effective timeout (fallback to 60s if none set).
@@ -173,21 +211,21 @@ impl ExecContext {
     }
 
     /// Set the output/spill directory for large command outputs.
-    pub fn set_output_dir(&self, dir: PathBuf) {
+    pub fn set_output_dir(&mut self, dir: PathBuf) {
         self.output_dir = Some(dir);
     }
 
     /// Set a progress reporter function.
     pub fn set_progress_callback<F>(&self, callback: F)
     where
-        F: Send + Sync + 'static,
+        F: Fn(&ProgressMessage) + Send + Sync + 'static,
     {
         let mut guard = self.progress_sender.lock().unwrap();
-        *guard = Some(Box::new(callback));
+        *guard = Some(ProgressSender(Arc::new(callback)));
     }
 
     /// Enable or disable sub-agent spawning.
-    pub fn set_allow_spawning_agents(&self, allow: bool) {
+    pub fn set_allow_spawning_agents(&mut self, allow: bool) {
         self.allow_spawning_agents = allow;
     }
 
@@ -205,7 +243,7 @@ impl ExecContext {
     pub fn send_progress(&self, percent: f64, message: &str) {
         let guard = self.progress_sender.lock().unwrap();
         if let Some(ref sender) = *guard {
-            sender(&ProgressMessage {
+            (sender.0)(&ProgressMessage {
                 percent,
                 message: message.to_string(),
             });

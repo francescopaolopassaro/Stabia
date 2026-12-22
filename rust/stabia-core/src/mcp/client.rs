@@ -1,38 +1,21 @@
 //! MCP (Model Context Protocol) — JSON-RPC 2.0 client with stdio & HTTP transports.
 //!
-//! Implements the Model Context Protocol as defined at https://modelcontextprotocol.io/docs/specification/2025-03-26
-//! using the legacy `initialize` handshake pattern (revisions `2024-11-05` through `2025-11-25`).
+//! Implements the `initialize` handshake of the Model Context Protocol, revisions `2024-11-05`
+//! through `2025-11-25`.
 //!
-//! ## Architecture
-//!
-//! ```text
-//! ┌─────────────┐    request/response     ┌──────────┐
-//! │ McpClient   │ ──────────────────────► │ Transport│
-//! │             │ ◄────────────────────── │          │
-//! │  JSON-RPC   │    notification         │ Stdio    │  child process
-//! │  Methods    │ ──────────────────────► │ HTTP     │  HTTP endpoint
-//! │  Handlers   │                       │          │
-//! └─────────────┘                       └──────────┘
-//! ```
-//!
-//! The `McpClient` owns a single transport. On connect it completes the
-//! `initialize` handshake, then exposes convenience methods that forward
-//! JSON-RPC method calls through that transport.
-//!
-//! Thread safety: the client is cloned (shareable) by construction — interior
-//! mutability (`Arc<Mutex<>>`) guards state shared between the writer task,
-//! reader task, and caller threads.
+//! Requests of one client are served one at a time: whoever sends a request reads the transport
+//! until its answer arrives, handling the notifications and server requests met on the way.
+//! Notifications sent while no request is running are therefore delivered at the next one.
 
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::mpsc;
-use tokio::sync::{Mutex, RwLock};
-use uuid::Uuid;
+use tokio::sync::{mpsc, Mutex, RwLock};
 
 // ---------------------------------------------------------------------------
 // Protocol constants
@@ -47,7 +30,7 @@ pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
 ];
 
 /// The version we ask for during handshake (the latest).
-pub const LATEST_PROTOCOL_VERSION: &str = SUPPORTED_PROTOCOLS[0];
+pub const LATEST_PROTOCOL_VERSION: &str = SUPPORTED_PROTOCOL_VERSIONS[0];
 
 /// Default timeout for a JSON-RPC request (30 seconds).
 const DEFAULT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -140,164 +123,141 @@ pub trait McpTransport: Send + Sync {
 // Stdio transport
 // ---------------------------------------------------------------------------
 
-/// A stdio-based MCP transport that spawns a child process and communicates
-/// over its stdin/stdout pipes via newline-delimited JSON frames.
+/// A stdio-based MCP transport: a child process exchanging newline-delimited JSON frames over
+/// its stdin and stdout.
 pub struct StdioTransport {
     command: Vec<String>,
     environment: HashMap<String, String>,
     working_directory: Option<String>,
-    process: Option<tokio::process::Child>,
-    stdin: Option<tokio::process::ChildStdin>,
-    stdout_reader: Option<BufReader<tokio::process::ChildStdout>>,
-    rx: Option<mpsc::Receiver<JsonRpcMessage>>,
-    tx: mpsc::Sender<JsonRpcMessage>,
-    /// Task handles for background reading.
-    _reader_handle: Option<tokio::task::JoinHandle<()>>,
-    _stderr_handle: Option<tokio::task::JoinHandle<()>>,
+    process: std::sync::Mutex<Option<tokio::process::Child>>,
+    stdin: Mutex<Option<tokio::process::ChildStdin>>,
+    rx: Mutex<Option<mpsc::Receiver<JsonRpcMessage>>>,
+}
+
+impl StdioTransport {
+    /// `command` is the program followed by its arguments.
+    pub fn new(command: Vec<String>) -> Self {
+        Self {
+            command,
+            environment: HashMap::new(),
+            working_directory: None,
+            process: std::sync::Mutex::new(None),
+            stdin: Mutex::new(None),
+            rx: Mutex::new(None),
+        }
+    }
+
+    pub fn with_environment(mut self, environment: HashMap<String, String>) -> Self {
+        self.environment = environment;
+        self
+    }
+
+    pub fn with_working_directory(mut self, directory: impl Into<String>) -> Self {
+        self.working_directory = Some(directory.into());
+        self
+    }
+
+    fn child(&self) -> std::sync::MutexGuard<'_, Option<tokio::process::Child>> {
+        self.process.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 #[async_trait::async_trait]
 impl McpTransport for StdioTransport {
     async fn start(&mut self) -> bool {
-        let cmd = self.command.clone();
-        let env = self.environment.clone();
-        let cwd = self.working_directory.clone();
-
-        // Build child command
-        let mut process = match Command::new(&cmd[0])
-            .args(&cmd[1..])
-            .envs(&env)
-            .current_dir(cwd.unwrap_or_else(|| ".".to_string()))
+        let Some((program, args)) = self.command.split_first() else {
+            tracing::error!("MCP server command is empty");
+            return false;
+        };
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .envs(&self.environment)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .spawn()
-        {
+            .kill_on_drop(true);
+        if let Some(directory) = &self.working_directory {
+            command.current_dir(directory);
+        }
+        let mut process = match command.spawn() {
             Ok(p) => p,
             Err(e) => {
-                tracing::error!("Failed to spawn MCP server '{}': {}", cmd[0], e);
+                tracing::error!("Failed to spawn MCP server '{program}': {e}");
                 return false;
             }
         };
+        let (Some(stdin), Some(stdout), Some(mut stderr)) =
+            (process.stdin.take(), process.stdout.take(), process.stderr.take())
+        else {
+            return false;
+        };
 
-        let stdin = process.stdin.take().unwrap();
-        let stdout = process.stdout.take().unwrap();
-        let stderr = process.stderr.take().unwrap();
-
-        let (tx, rx) = mpsc::channel::<JsonRpcMessage>(64);
-        let stdout_reader = BufReader::with_capacity(8 * 1024, stdout);
-
-        // --- Reader task: reads newline-delimited JSON frames from stdout
-        // and pushes parsed messages into the channel.
-        let reader_handle = {
-            let tx = tx.clone();
-            tokio::spawn(async move {
-                let mut buf = String::new();
-                let mut lines = stdout_reader.lines();
-                while let Ok(line) = lines.next_line().await {
-                    match line {
-                        Some(l) => {
-                            if l.trim().is_empty() {
-                                continue;
-                            }
-                            match serde_json::from_str::<JsonRpcMessage>(&l) {
-                                Ok(msg) => {
-                                    if tx.send(msg).await.is_err() {
-                                        break; // receiver dropped
-                                    }
-                                }
-                                Err(e) => {
-                                    tracing::warn!("Malformed JSON from MCP server: {} — {}", l, e);
-                                }
-                            }
+        let (tx, rx) = mpsc::channel(64);
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                match serde_json::from_str::<JsonRpcMessage>(&line) {
+                    Ok(msg) => {
+                        if tx.send(msg).await.is_err() {
+                            break;
                         }
-                        None => break, // pipe closed
                     }
+                    Err(e) => tracing::warn!("Malformed JSON from MCP server: {e}"),
                 }
-                // Pipe closed — signal done
-            })
-        };
+            }
+        });
+        // Drained so that a chatty server never blocks on a full pipe.
+        tokio::spawn(async move {
+            let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+        });
 
-        // --- Stderr drainer: consume everything so the buffer doesn't fill up.
-        let stderr_handle = {
-            let mut stderr = BufReader::new(stderr);
-            tokio::spawn(async move {
-                let mut buf = Vec::new();
-                let _ = stderr.read_until(b'\n', u64::MAX).await;
-                while let Ok(n) = stderr.read_until(b'\n', u64::MAX) {
-                    if n == 0 {
-                        break;
-                    }
-                    buf.clear();
-                }
-            })
-        };
-
-        // Update fields
-        self.process = Some(process);
-        self.stdin = Some(stdin);
-        self.stdout_reader = Some(stdout_reader);
-        self.rx = Some(rx);
-        self.tx = tx;
-        self._reader_handle = Some(reader_handle);
-        self._stderr_handle = Some(stderr_handle);
-
+        *self.child() = Some(process);
+        *self.stdin.lock().await = Some(stdin);
+        *self.rx.lock().await = Some(rx);
         true
     }
 
     async fn send(&self, msg: &Value) -> anyhow::Result<()> {
-        let stdin = self.stdin.as_ref().ok_or_else(|| {
-            anyhow::anyhow!("stdio transport not started — no stdin")
-        })?;
-
-        let json = serde_json::to_string(msg)?;
-        // We must write and flush atomically to avoid interleaving frames.
-        // Since this runs inside tokio on the same runtime, a direct write
-        // is sufficient; if concurrent sends happen they race but JSON-RPC
-        // framing survives as long as individual frames stay intact.
-        let mut stdin_clone = stdin.try_clone()?;
-        use tokio::io::AsyncWriteExt;
-        stdin_clone.write_all(json.as_bytes()).await?;
-        stdin_clone.write_all(b"\n").await?;
-        stdin_clone.flush().await?;
-
+        let mut frame = serde_json::to_vec(msg)?;
+        frame.push(b'\n');
+        let mut guard = self.stdin.lock().await;
+        let stdin = guard
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("stdio transport not started"))?;
+        stdin.write_all(&frame).await?;
+        stdin.flush().await?;
         Ok(())
     }
 
     async fn recv(&self) -> Option<JsonRpcMessage> {
-        let rx = self.rx.as_ref()?;
-        match rx.recv().await {
-            Some(msg) => Some(msg),
-            None => None, // sender closed
-        }
+        self.rx.lock().await.as_mut()?.recv().await
     }
 
     async fn disconnect(&mut self) {
-        // Close stdin to signal the server to shut down gracefully.
-        if let Some(mut stdin) = self.stdin.take() {
-            let _ = stdin.shutdown().await;
-        }
-
-        // Give the process a moment, then kill if needed.
-        if let Some(ref mut process) = self.process {
-            if !process.has_stalled() {
-                let _ = process.wait().await;
-            } else {
-                let _ = process.kill().await;
+        // Closing stdin asks the server to stop; it is killed if it does not.
+        self.stdin.lock().await.take();
+        let child = self.child().take();
+        if let Some(mut child) = child {
+            if tokio::time::timeout(std::time::Duration::from_secs(2), child.wait())
+                .await
+                .is_err()
+            {
+                let _ = child.kill().await;
             }
         }
-
-        self.stdin = None;
-        self.stdout_reader = None;
-        self.rx = None;
+        self.rx.lock().await.take();
     }
 
     fn process_id(&self) -> Option<u32> {
-        self.process.as_ref().map(|p| p.id().unwrap_or(0))
+        self.child().as_ref().and_then(|p| p.id())
     }
 
     fn is_alive(&self) -> bool {
-        matches!(&self.process, Some(p) if !p.has_stalled())
+        matches!(self.child().as_mut().map(|p| p.try_wait()), Some(Ok(None)))
     }
 }
 
@@ -305,164 +265,40 @@ impl McpTransport for StdioTransport {
 // HTTP transport
 // ---------------------------------------------------------------------------
 
-/// An HTTP-based MCP transport using the Streamable HTTP transport pattern.
-///
-/// Each JSON-RPC request is a separate HTTP POST to the configured URL.
-/// Responses come back either as a direct JSON object or as an SSE stream.
+type TokenProvider = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
+/// The Streamable HTTP transport: each message is a POST, answered with a JSON body or with a
+/// server-sent event stream.
 pub struct HttpTransport {
     url: url::Url,
     http_client: reqwest::Client,
-    session_id: Option<String>,
+    session_id: std::sync::Mutex<Option<String>>,
     protocol_version: String,
-    _headers: HashMap<String, String>,
-    access_token: Option<std::sync::Arc<dyn Fn() -> Option<String> + Send + Sync>>,
-    rx: Mutex<Option<mpsc::Receiver<JsonRpcMessage>>>,
-    tx: Mutex<mpsc::Sender<JsonRpcMessage>>,
-    _reader_handle: Option<tokio::task::JoinHandle<()>>,
-    pending_requests: std::sync::Arc<std::sync::RwLock<HashMap<u64, tokio::sync::oneshot::Sender<JsonRpcMessage>>>>,
-}
-
-#[async_trait::async_trait]
-impl McpTransport for HttpTransport {
-    async fn start(&mut self) -> bool {
-        // For HTTP the transport is already "started" once created.
-        // Create a persistent read loop to handle streaming SSE events.
-        self.setup_sse_listener().await
-    }
-
-    async fn send(&self, msg: &Value) -> anyhow::Result<()> {
-        let json = serde_json::to_string(msg)?;
-        let client = self.http_client.clone();
-        let url = self.url.clone();
-        let session_id = self.session_id.clone();
-        let proto_ver = self.protocol_version.clone();
-        let access_token = self.access_token.clone();
-
-        // Build request
-        let mut request_builder = client.post(url.clone());
-        request_builder = request_builder.header("Content-Type", "application/json");
-        request_builder = request_builder.header("Accept", "application/json");
-        request_builder = request_builder.header("Accept", "text/event-stream");
-
-        if let Some(ref sid) = session_id {
-            request_builder = request_builder.header("Mcp-Session-Id", sid);
-        }
-        request_builder = request_builder.header("MCP-Protocol-Version", &proto_ver);
-
-        if let Some(ref token_fn) = access_token {
-            if let Some(token) = token_fn() {
-                request_builder = request_builder.header("Authorization", format!("Bearer {}", token));
-            }
-        }
-
-        // Apply any custom headers
-        for (k, v) in &self._headers {
-            request_builder = request_builder.header(k, v);
-        }
-
-        // For init we might get SSE; otherwise direct JSON.
-        // In practice, the first request always returns a JSON body with
-        // Mcp-Session-Id header; subsequent ones may stream.
-        let response = request_builder.send().await?;
-        let status = response.status();
-
-        if status == reqwest::StatusCode::NotFound {
-            // Session expired — re-initialize
-            self.session_id = None;
-            return Ok(());
-        }
-
-        if status == reqwest::StatusCode::Unauthorized {
-            self.access_token.as_ref().ok_or_else(|| anyhow::anyhow!("server requires authentication"))?;
-            return Ok(());
-        }
-
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(anyhow::anyhow!("HTTP {}: {}", status, body));
-        }
-
-        // Capture session-id from response headers.
-        if let Some(new_sid) = response.headers().get("Mcp-Session-Id") {
-            if let Ok(sid_str) = new_sid.to_str() {
-                if !sid_str.is_empty() {
-                    self.session_id = Some(sid_str.to_string());
-                }
-            }
-        }
-
-        // Read the payload (either JSON body or SSE stream).
-        let content_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|ct| ct.to_str().ok())
-            .unwrap_or("");
-
-        if content_type.contains("event-stream") {
-            self.handle_sse_response(response).await?;
-        } else {
-            let text = response.text().await?;
-            if let Ok(msg) = serde_json::from_str::<JsonRpcMessage>(&text) {
-                let tx = self.tx.lock().await;
-                if let Some(tx) = &*tx {
-                    let _ = tx.send(msg).await;
-                }
-            }
-        }
-
-        Ok(())
-    }
-
-    async fn recv(&self) -> Option<JsonRpcMessage> {
-        let rx_guard = self.rx.lock().await;
-        if let Some(rx) = &*rx_guard {
-            drop(rx_guard);
-            match rx.recv().await {
-                Some(msg) => Some(msg),
-                None => None,
-            }
-        } else {
-            None
-        }
-    }
-
-    async fn disconnect(&mut self) {
-        // For HTTP there's nothing to clean up — the connection is ephemeral.
-    }
-
-    fn process_id(&self) -> Option<u32> {
-        None // Not applicable for HTTP
-    }
-
-    fn is_alive(&self) -> bool {
-        true // HTTP connections are stateless
-    }
+    headers: HashMap<String, String>,
+    access_token: Option<TokenProvider>,
+    rx: Mutex<mpsc::UnboundedReceiver<JsonRpcMessage>>,
+    tx: mpsc::UnboundedSender<JsonRpcMessage>,
 }
 
 impl HttpTransport {
     /// Creates a new HTTP transport bound to `url`.
     pub fn new(url: url::Url) -> Self {
-        let (tx, rx) = mpsc::channel::<JsonRpcMessage>(64);
+        let (tx, rx) = mpsc::unbounded_channel();
         Self {
             url,
-            http_client: reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(30))
-                .build()
-                .expect("reqwest client build failed"),
-            session_id: None,
-            protocol_version: SUPPORTED_PROTOCOL_VERSIONS[0].to_string(),
-            _headers: HashMap::new(),
+            http_client: reqwest::Client::new(),
+            session_id: std::sync::Mutex::new(None),
+            protocol_version: LATEST_PROTOCOL_VERSION.to_string(),
+            headers: HashMap::new(),
             access_token: None,
-            rx: Mutex::new(Some(rx)),
-            tx: Mutex::new(tx),
-            _reader_handle: None,
-            pending_requests: std::sync::Arc::new(std::sync::RwLock::new(HashMap::new())),
+            rx: Mutex::new(rx),
+            tx,
         }
     }
 
     /// Add custom headers.
     pub fn with_headers<I: IntoIterator<Item = (String, String)>>(&mut self, headers: I) -> &mut Self {
-        self._headers.extend(headers);
+        self.headers.extend(headers);
         self
     }
 
@@ -471,65 +307,122 @@ impl HttpTransport {
     where
         F: Fn() -> Option<String> + Send + Sync + 'static,
     {
-        self.access_token = Some(std::sync::Arc::new(token_fn));
+        self.access_token = Some(Arc::new(token_fn));
         self
     }
 
-    /// Parse SSE (Server-Sent Events) data from an HTTP response.
-    ///
-    /// Consecutive `data:` lines are concatenated with `\n` per the SSE spec.
-    /// Each complete event is pushed into the message channel.
-    async fn handle_sse_response(&self, mut response: reqwest::Response) -> anyhow::Result<()> {
-        use tokio_stream::StreamExt;
-        let stream = response.chunk_stream();
-        tokio::pin!(stream);
+    fn session(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.session_id.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
+    fn deliver(&self, payload: &str) -> Option<u64> {
+        let msg = serde_json::from_str::<JsonRpcMessage>(payload).ok()?;
+        let answered = if msg.is_response() { msg.id } else { None };
+        let _ = self.tx.send(msg);
+        answered
+    }
+
+    /// Forwards the events of a stream until the one answering `request` arrives: a server may
+    /// keep the stream open after it.
+    async fn read_events(&self, response: reqwest::Response, request: Option<u64>) -> anyhow::Result<()> {
+        let mut stream = response.bytes_stream();
+        let mut buffer = Vec::new();
         let mut data = String::new();
-
-        // Simple SSE parser: accumulate data lines, emit on blank line.
-        // This handles both single-message and multi-event streams.
         while let Some(chunk) = stream.next().await {
-            let bytes = chunk?;
-            let text = String::from_utf8_lossy(&bytes);
-            for line in text.split('\n') {
-                if line.starts_with("data:") {
-                    let data_part = &line[5..].trim_start();
+            buffer.extend_from_slice(&chunk?);
+            while let Some(end) = buffer.iter().position(|&b| b == b'\n') {
+                let line: Vec<u8> = buffer.drain(..=end).collect();
+                let line = String::from_utf8_lossy(&line);
+                let line = line.trim_end();
+                if let Some(part) = line.strip_prefix("data:") {
                     if !data.is_empty() {
                         data.push('\n');
                     }
-                    data.push_str(data_part);
-                } else if line.is_empty() {
-                    // End of SSE event — parse and forward.
-                    if !data.is_empty() {
-                        if let Ok(msg) = serde_json::from_str::<JsonRpcMessage>(&data) {
-                            let tx = self.tx.lock().await;
-                            if let Some(tx) = &*tx {
-                                let _ = tx.send(msg).await;
-                            }
-                        }
-                        data.clear();
+                    data.push_str(part.trim_start());
+                } else if line.is_empty() && !data.is_empty() {
+                    let answered = self.deliver(&data);
+                    data.clear();
+                    if answered.is_some() && answered == request {
+                        return Ok(());
                     }
                 }
-                // Other lines (event:, id:, retry:, : comment) are ignored.
             }
         }
-
-        // Flush remaining data.
         if !data.is_empty() {
-            if let Ok(msg) = serde_json::from_str::<JsonRpcMessage>(&data) {
-                let tx = self.tx.lock().await;
-                if let Some(tx) = &*tx {
-                    let _ = tx.send(msg).await;
-                }
-            }
+            self.deliver(&data);
+        }
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl McpTransport for HttpTransport {
+    async fn start(&mut self) -> bool {
+        true
+    }
+
+    async fn send(&self, msg: &Value) -> anyhow::Result<()> {
+        let mut request = self
+            .http_client
+            .post(self.url.clone())
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", &self.protocol_version)
+            .json(msg);
+        let session = self.session().clone();
+        if let Some(sid) = session {
+            request = request.header("Mcp-Session-Id", sid);
+        }
+        if let Some(token) = self.access_token.as_ref().and_then(|f| f()) {
+            request = request.bearer_auth(token);
+        }
+        for (k, v) in &self.headers {
+            request = request.header(k, v);
         }
 
+        let response = request.send().await?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND && self.session().take().is_some() {
+            anyhow::bail!("MCP session expired: reconnect");
+        }
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            anyhow::bail!("server requires authentication");
+        }
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            anyhow::bail!("HTTP {status}: {body}");
+        }
+        if let Some(sid) = response.headers().get("Mcp-Session-Id").and_then(|v| v.to_str().ok()) {
+            if !sid.is_empty() {
+                *self.session() = Some(sid.to_string());
+            }
+        }
+        let is_stream = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("event-stream"));
+        if is_stream {
+            self.read_events(response, msg["id"].as_u64()).await?;
+        } else {
+            self.deliver(&response.text().await?);
+        }
         Ok(())
     }
 
-    /// Setup a persistent SSE listener for HTTP transport.
-    async fn setup_sse_listener(&mut self) -> bool {
-        true // For now, HTTP transport works per-request
+    async fn recv(&self) -> Option<JsonRpcMessage> {
+        self.rx.lock().await.recv().await
+    }
+
+    async fn disconnect(&mut self) {
+        self.session().take();
+    }
+
+    fn process_id(&self) -> Option<u32> {
+        None
+    }
+
+    fn is_alive(&self) -> bool {
+        true
     }
 }
 
@@ -547,7 +440,7 @@ pub trait NotificationHandler: Send + Sync {
 pub type BoxedNotificationHandler = Arc<dyn NotificationHandler>;
 
 struct ClosureNotificationHandler {
-    inner: Arc<dyn Fn(&str, &Value) + Send + Sync>,
+    inner: Arc<dyn Fn(&str, &Value) + Send + Sync + 'static>,
 }
 
 impl NotificationHandler for ClosureNotificationHandler {
@@ -556,16 +449,7 @@ impl NotificationHandler for ClosureNotificationHandler {
     }
 }
 
-impl<F> From<F> for BoxedNotificationHandler
-where
-    F: Fn(&str, &Value) + Send + Sync + 'static,
-{
-    fn from(f: F) -> Self {
-        Arc::new(ClosureNotificationHandler {
-            inner: Arc::new(f),
-        })
-    }
-}
+
 
 // ---------------------------------------------------------------------------
 // States and tool info
@@ -651,10 +535,8 @@ pub struct McpClient {
     transport: Mutex<Box<dyn McpTransport>>,
     /// Atomic message ID counter.
     next_id: AtomicU64,
-    /// Pending requests awaiting a response (id → sender).
-    pending_requests: Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<JsonRpcMessage>>>>,
-    /// Per-call error cache (id → error message).
-    call_errors: Arc<Mutex<HashMap<u64, String>>>,
+    /// Held for a whole exchange, so that one request cannot read another's answer.
+    exchange: Mutex<()>,
     /// Configured request timeout.
     request_timeout: std::time::Duration,
     /// Negotiated protocol version.
@@ -665,15 +547,14 @@ impl McpClient {
     /// Create a new disconnected MCP client using the given transport.
     pub fn new(transport: Box<dyn McpTransport>) -> Self {
         Self {
-            id: Uuid::new_v4().to_string(),
+            id: uuid::Uuid::new_v4().to_string(),
             state: RwLock::new(McpState::Disconnected),
             tools: RwLock::new(HashMap::new()),
             instructions: RwLock::new(None),
             on_notification: None,
             transport: Mutex::new(transport),
             next_id: AtomicU64::new(1),
-            pending_requests: Arc::new(Mutex::new(HashMap::new())),
-            call_errors: Arc::new(Mutex::new(HashMap::new())),
+            exchange: Mutex::new(()),
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             negotiated_version: RwLock::new(None),
         }
@@ -681,18 +562,7 @@ impl McpClient {
 
     /// Create a new client backed by a stdio transport.
     pub fn new_stdio(command: Vec<String>) -> Self {
-        Self::new(Box::new(StdioTransport {
-            command,
-            environment: HashMap::new(),
-            working_directory: None,
-            process: None,
-            stdin: None,
-            stdout_reader: None,
-            rx: None,
-            tx: mpsc::channel(64).0,
-            _reader_handle: None,
-            _stderr_handle: None,
-        }))
+        Self::new(Box::new(StdioTransport::new(command)))
     }
 
     /// Create a new client backed by an HTTP transport.
@@ -705,7 +575,9 @@ impl McpClient {
     where
         F: Fn(&str, &Value) + Send + Sync + 'static,
     {
-        self.on_notification = Some(handler.into());
+        self.on_notification = Some(Arc::new(ClosureNotificationHandler {
+            inner: Arc::new(handler),
+        }));
     }
 
     /// Set the request timeout (default 30 seconds).
@@ -716,7 +588,7 @@ impl McpClient {
 
     /// Get the current state.
     pub async fn state(&self) -> McpState {
-        *self.state.read().await
+        self.state.read().await.clone()
     }
 
     /// Get the negotiated protocol version.
@@ -731,41 +603,26 @@ impl McpClient {
 
     /// Connect to the server and complete the initialize handshake.
     pub async fn connect(&mut self) -> bool {
-        let mut state = self.state.write().await;
-        *state = McpState::Connecting;
-        drop(state);
+        *self.state.write().await = McpState::Connecting;
 
-        let mut transport = self.transport.lock().await;
-        let start_result = transport.start().await;
-
-        if !start_result {
-            let mut state = self.state.write().await;
-            *state = McpState::Error("transport failed to start".to_string());
+        let started = self.transport.lock().await.start().await;
+        let failure = if !started {
+            Some("transport failed to start")
+        } else if self.initialize().await.is_none() {
+            Some("no response to initialize")
+        } else {
+            None
+        };
+        if let Some(reason) = failure {
+            *self.state.write().await = McpState::Error(reason.to_string());
             return false;
         }
 
-        // Check if transport was immediately killed
-        if !transport.is_alive() {
-            let mut state = self.state.write().await;
-            *state = McpState::Error("transport died before handshake".to_string());
+        if let Err(e) = self.send_notification("notifications/initialized", json!({})).await {
+            *self.state.write().await = McpState::Error(e.to_string());
             return false;
         }
-
-        // Send initialize request
-        let init_result = self.initialize().await;
-        drop(transport);
-
-        if init_result.is_none() {
-            let mut state = self.state.write().await;
-            *state = McpState::Error("no response to initialize".to_string());
-            return false;
-        }
-
-        // Notify that initialization is complete
-        let _ = self.send_notification("notifications/initialized", serde_json::json!({})).await;
-
-        let mut state = self.state.write().await;
-        *state = McpState::Connected;
+        *self.state.write().await = McpState::Connected;
         true
     }
 
@@ -816,12 +673,6 @@ impl McpClient {
         }
 
         result
-    }
-
-    /// Send the `notifications/initialized` notification to indicate the
-    /// client is ready to receive work.
-    async fn notify_initialized(&self) -> anyhow::Result<()> {
-        self.send_notification("notifications/initialized", serde_json::json!({})).await
     }
 
     /// List tools offered by the server (`tools/list`).
@@ -885,29 +736,12 @@ impl McpClient {
             "arguments": arguments
         });
 
-        let result = self.jsonrpc_request("tools/call", params).await;
-
-        match result {
-            Some(result_val) => {
-                let text = Self::extract_text_from_result(&result_val);
-                let is_error = result_val
-                    .get("isError")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-
-                if is_error {
-                    Ok(format!("error: {}", text))
-                } else {
-                    Ok(text)
-                }
-            }
-            None => {
-                // Check if there was a per-call error
-                let call_errors = self.call_errors.lock().await;
-                // We don't have the ID here easily, so just return a generic error
-                drop(call_errors);
-                Err("tools/call: no response from server".to_string())
-            }
+        let result = self.request("tools/call", params).await?;
+        let text = Self::extract_text_from_result(&result);
+        if result.get("isError").and_then(Value::as_bool).unwrap_or(false) {
+            Ok(format!("error: {text}"))
+        } else {
+            Ok(text)
         }
     }
 
@@ -1006,14 +840,7 @@ impl McpClient {
 
     /// Disconnect cleanly: flush buffers, kill process, reset state.
     pub async fn disconnect(&mut self) {
-        let mut transport = self.transport.lock().await;
-        transport.disconnect().await;
-        drop(transport);
-
-        // Clear pending requests
-        let mut pending = self.pending_requests.lock().await;
-        pending.clear();
-        drop(pending);
+        self.transport.lock().await.disconnect().await;
 
         // Reset state
         let mut state = self.state.write().await;
@@ -1023,117 +850,72 @@ impl McpClient {
     // ── Core JSON-RPC machinery ──────────────────────────────────────
 
     /// Send a JSON-RPC 2.0 request and wait for the matching response.
-    ///
-    /// Creates a unique message id, registers a waiting slot, serializes the
-    /// request through the transport, then blocks on a oneshot channel until
-    /// the reader delivers the response or the timeout fires.
-    pub async fn jsonrpc_request(
-        &self,
-        method: &str,
-        params: Value,
-    ) -> Option<Value> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (send, recv) = tokio::sync::oneshot::channel();
-
-        // Register pending request
-        {
-            let mut pending = self.pending_requests.lock().await;
-            pending.insert(id, send);
-        }
-
-        // Build and send the JSON-RPC message
-        let msg = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params
-        });
-
-        let transport = self.transport.lock().await;
-        if let Err(e) = transport.send(&msg).await {
-            let mut pending = self.pending_requests.lock().await;
-            pending.remove(&id);
-            drop(pending);
-            return None;
-        }
-        drop(transport);
-
-        // Wait for response with timeout
-        let timeout_dur = self.request_timeout;
-        let response: Result<JsonRpcMessage, tokio::sync::oneshot::error::RecvError> =
-            tokio::time::timeout(timeout_dur, recv).await;
-
-        match response {
-            Ok(Ok(msg)) => {
-                let mut pending = self.pending_requests.lock().await;
-                pending.remove(&id);
-                drop(pending);
-
-                if let Some(error) = msg.error {
-                    let mut call_errors = self.call_errors.lock().await;
-                    call_errors.insert(id, error.message.clone());
-                    drop(call_errors);
-                    return None;
-                }
-
-                msg.result
-            }
-            Ok(Err(_)) => {
-                // Channel was dropped
-                let mut pending = self.pending_requests.lock().await;
-                pending.remove(&id);
-                drop(pending);
-                None
-            }
-            Err(_timeout) => {
-                // Timeout — remove the pending entry and record the error.
-                let mut pending = self.pending_requests.lock().await;
-                pending.remove(&id);
-                drop(pending);
-                let mut call_errors = self.call_errors.lock().await;
-                call_errors.insert(id, format!("timed out after {:.0}s", timeout_dur.as_secs_f64()));
-                drop(call_errors);
+    pub async fn jsonrpc_request(&self, method: &str, params: Value) -> Option<Value> {
+        match self.request(method, params).await {
+            Ok(result) => Some(result),
+            Err(e) => {
+                tracing::warn!("MCP client {}: {e}", self.id);
                 None
             }
         }
     }
 
-    /// Internal reader loop that receives messages from the transport and
-    /// dispatches them to the correct destination (pending request waiter or
-    /// notification handler).
-    ///
-    /// This would normally be spawned as a background task at connection time.
-    /// For simplicity in this implementation, the `read_and_dispatch` method
-    /// is called periodically by the caller.
-    pub async fn read_and_dispatch(&self, transport: &dyn McpTransport) {
-        let msg = transport.recv().await;
-        let msg = match msg {
-            Some(m) => m,
-            None => return,
-        };
+    async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
+        let _exchange = self.exchange.lock().await;
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
 
-        // Handle notifications first (no id to match).
-        if msg.is_notification() {
-            if let (Some(method), Some(ref params)) = (&msg.method, &msg.params) {
-                if let Some(ref handler) = self.on_notification {
-                    handler.on_notification(method.as_str(), params);
-                } else {
-                    tracing::debug!(
-                        "Received unhandled notification '{}' — {}",
-                        method,
-                        params
-                    );
+        let transport = self.transport.lock().await;
+        let answer = async {
+            transport.send(&msg).await.map_err(|e| e.to_string())?;
+            loop {
+                let Some(reply) = transport.recv().await else {
+                    return Err("the server closed the connection".to_string());
+                };
+                if reply.method.is_some() {
+                    self.handle_incoming(transport.as_ref(), reply).await;
+                    continue;
                 }
+                // An answer to an earlier request that had timed out is dropped.
+                if reply.id != Some(id) {
+                    continue;
+                }
+                return match reply.error {
+                    Some(error) => Err(error.message),
+                    None => Ok(reply.result.unwrap_or(Value::Null)),
+                };
+            }
+        };
+        tokio::time::timeout(self.request_timeout, answer)
+            .await
+            .unwrap_or_else(|_| {
+                Err(format!("timed out after {:.0}s", self.request_timeout.as_secs_f64()))
+            })
+            .map_err(|e| format!("{method}: {e}"))
+    }
+
+    /// A notification, or a request made by the server.
+    async fn handle_incoming(&self, transport: &dyn McpTransport, msg: JsonRpcMessage) {
+        let Some(method) = msg.method.as_deref() else {
+            return;
+        };
+        if let Some(id) = msg.id {
+            let reply = if method == "ping" {
+                json!({"jsonrpc": "2.0", "id": id, "result": {}})
+            } else {
+                json!({"jsonrpc": "2.0", "id": id,
+                    "error": {"code": -32601, "message": "Method not found"}})
+            };
+            if let Err(e) = transport.send(&reply).await {
+                tracing::debug!("could not answer the server request '{method}': {e}");
             }
             return;
         }
-
-        // Match response to pending request.
-        if let Some(id) = msg.id {
-            let pending = self.pending_requests.lock().await;
-            if let Some(sender) = pending.get(&id) {
-                let _ = sender.send(msg);
+        match &self.on_notification {
+            Some(handler) => {
+                handler.on_notification(method, msg.params.as_ref().unwrap_or(&Value::Null))
             }
+            None => tracing::debug!("unhandled notification '{method}'"),
         }
     }
 
@@ -1168,19 +950,6 @@ impl McpClient {
         }
 
         "".to_string()
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Drop implementation
-// ---------------------------------------------------------------------------
-
-impl Drop for McpClient {
-    fn drop(&mut self) {
-        // Best-effort cleanup without requiring async.
-        // Note: this runs synchronously, so we cannot await async methods.
-        // For proper cleanup, use `disconnect()` explicitly.
-        tracing::debug!("McpClient dropped — use disconnect() for proper cleanup");
     }
 }
 
@@ -1309,24 +1078,71 @@ mod tests {
     #[tokio::test]
     async fn test_registry_basics() {
         let mut registry = McpRegistry::new();
-        assert!(registry.get("test").is_none());
+        registry.register("a".into(), McpClient::new_stdio(vec!["x".into()]));
+        assert!(registry.get("a").is_some());
+        assert!(registry.all_tools().await.is_empty());
+        assert!(registry.remove("a").is_some());
+        assert!(registry.get("a").is_none());
+    }
 
-        let transport = StdioTransport {
-            command: vec![],
-            environment: HashMap::new(),
-            working_directory: None,
-            process: None,
-            stdin: None,
-            stdout_reader: None,
-            rx: None,
-            tx: mpsc::channel(64).0,
-            _reader_handle: None,
-            _stderr_handle: None,
-        };
-        let client = McpClient::new(Box::new(transport));
-        registry.register("test_server".to_string(), client);
+    /// A server answering each request, after a notification and a ping of its own.
+    struct FakeServer {
+        tx: mpsc::UnboundedSender<JsonRpcMessage>,
+        rx: Mutex<mpsc::UnboundedReceiver<JsonRpcMessage>>,
+    }
 
-        assert!(registry.get("test_server").is_some());
-        assert!(registry.get("missing").is_none());
+    impl FakeServer {
+        fn say(&self, value: Value) {
+            let _ = self.tx.send(serde_json::from_value(value).unwrap());
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl McpTransport for FakeServer {
+        async fn start(&mut self) -> bool {
+            true
+        }
+
+        async fn send(&self, msg: &Value) -> anyhow::Result<()> {
+            let (Some(id), Some(method)) = (msg["id"].as_u64(), msg["method"].as_str()) else {
+                return Ok(());
+            };
+            self.say(json!({"jsonrpc": "2.0", "method": "notifications/x", "params": {}}));
+            self.say(json!({"jsonrpc": "2.0", "id": 99, "method": "ping"}));
+            self.say(match method {
+                "initialize" => json!({"jsonrpc": "2.0", "id": id,
+                    "result": {"protocolVersion": "2025-06-18", "instructions": "hi"}}),
+                "tools/list" => json!({"jsonrpc": "2.0", "id": id,
+                    "result": {"tools": [{"name": "t"}]}}),
+                _ => json!({"jsonrpc": "2.0", "id": id,
+                    "error": {"code": -1, "message": "boom"}}),
+            });
+            Ok(())
+        }
+
+        async fn recv(&self) -> Option<JsonRpcMessage> {
+            self.rx.lock().await.recv().await
+        }
+
+        async fn disconnect(&mut self) {}
+
+        fn process_id(&self) -> Option<u32> {
+            None
+        }
+
+        fn is_alive(&self) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn handshake_and_calls() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut client = McpClient::new(Box::new(FakeServer { tx, rx: Mutex::new(rx) }));
+        assert!(client.connect().await);
+        assert_eq!(client.negotiated_version().await.as_deref(), Some("2025-06-18"));
+        assert_eq!(client.instructions().await.as_deref(), Some("hi"));
+        assert_eq!(client.list_tools().await.unwrap()[0].name, "t");
+        assert_eq!(client.call_tool("t", json!({})).await.unwrap_err(), "tools/call: boom");
     }
 }

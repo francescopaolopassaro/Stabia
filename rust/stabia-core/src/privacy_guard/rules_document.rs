@@ -81,7 +81,7 @@ where
     let v = Value::deserialize(deserializer)?;
     match v {
         Value::Number(n) => n
-            .to_i64()
+            .as_i64()
             .map(|i| i as i32)
             .ok_or_else(|| SerdeError::custom(format!("integer out of range: {}", n))),
         Value::String(s) => s.parse::<i32>().map_err(SerdeError::custom),

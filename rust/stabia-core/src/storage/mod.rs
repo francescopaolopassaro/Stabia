@@ -38,6 +38,8 @@ pub use types::FilePaths as AppPaths;
 /// Equivalent to the C# `SessionFolder` struct.
 #[derive(Debug, Clone)]
 pub struct SessionFolder {
+    /// This session's own folder.
+    pub dir: std::path::PathBuf,
     /// Base data directory for all sessions.
     pub base_dir: std::path::PathBuf,
     /// Agent identifier used as subdirectory name.
@@ -63,12 +65,19 @@ impl SessionFolder {
             context_path: dir.join("context.json"),
             history_path: dir.join("history.jsonl"),
             transcript_path: dir.join("transcript.jsonl"),
+            dir,
         }
+    }
+
+    /// Whether the session folder is on disk.
+    pub fn exists(&self) -> bool {
+        self.dir.is_dir()
     }
 
     /// Read all lines from a text file, returning None if it does not exist.
     pub fn read_lines(path: &std::path::Path) -> Option<Vec<String>> {
         let file = std::fs::File::open(path).ok()?;
+        use std::io::BufRead;
         let reader = std::io::BufReader::new(file);
         Some(reader.lines().filter_map(|l| l.ok()).collect())
     }

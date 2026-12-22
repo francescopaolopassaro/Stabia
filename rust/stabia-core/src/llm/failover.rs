@@ -1,13 +1,13 @@
-/// Failover router — automatic fallback chain between providers.
-/// Equivalent to the C# failover / load balancing from KodinnCli.Core.Llm.
+//! Failover router: an ordered chain of providers.
 
-use futures::Stream;
-use tokio_stream::StreamExt;
+use async_trait::async_trait;
+use tokio_util::sync::CancellationToken;
 
 use super::models::*;
-use super::traits::{LlmProvider, ProviderError};
+use super::traits::{LlmProvider, LlmStream, ProviderError};
 
-/// Ordered list of providers to try before giving up.
+/// Tries each provider in order. A provider is abandoned only if its request fails before the
+/// answer starts; a half-delivered answer is never silently replaced.
 pub struct FailoverRouter {
     providers: Vec<Box<dyn LlmProvider>>,
 }
@@ -16,51 +16,42 @@ impl FailoverRouter {
     pub fn new(providers: Vec<Box<dyn LlmProvider>>) -> Self {
         Self { providers }
     }
+}
 
-    /// Attempt chat through providers in order, stopping at first success.
-    pub async fn chat(
+#[async_trait]
+impl LlmProvider for FailoverRouter {
+    fn provider_id(&self) -> &str {
+        "failover"
+    }
+
+    fn display_name(&self) -> &str {
+        "Failover"
+    }
+
+    fn model_id(&self) -> &str {
+        self.providers.first().map_or("", |p| p.model_id())
+    }
+
+    async fn chat_stream(
         &self,
-        messages: Vec<ChatMessage>,
-        tools: Option<Vec<ToolDefinition>>,
-        cancellation: tokio::task::AbortHandle,
-    ) -> Result<LlmResponse, ProviderError> {
+        messages: &[ChatMessage],
+        tools: &[ToolDefinition],
+        cancel: CancellationToken,
+    ) -> Result<LlmStream, ProviderError> {
         let mut last_error = None;
-
         for provider in &self.providers {
-            // Skip provider if it doesn't support tool calling when tools are needed.
-            if tools.is_some() && !provider.supports_tool_calling() {
+            if !tools.is_empty() && !provider.supports_tool_calling() {
                 continue;
             }
-
-            match provider.chat(messages.clone(), tools.clone(), cancellation.clone()).await {
-                Ok(response) => return Ok(response),
+            match provider.chat_stream(messages, tools, cancel.clone()).await {
+                Ok(stream) => return Ok(stream),
+                Err(ProviderError::Cancelled) => return Err(ProviderError::Cancelled),
                 Err(e) => {
-                    tracing::warn!("Provider {} failed: {}, trying next...", provider.provider_id(), e);
+                    tracing::warn!("provider {} failed: {e}", provider.provider_id());
                     last_error = Some(e);
                 }
             }
         }
-
-        Err(last_error.unwrap_or_else(|| ProviderError::Other("All providers exhausted".into())))
-    }
-
-    /// Streaming failover — tries streaming first, falls back to full response.
-    pub async fn chat_stream(
-        &self,
-        messages: Vec<ChatMessage>,
-        tools: Option<Vec<ToolDefinition>>,
-        cancellation: tokio::task::AbortHandle,
-    ) -> Result<Box<dyn Stream<Item = Result<LlmStreamChunk, ProviderError>> + Send + '_>, ProviderError> {
-        for provider in &self.providers {
-            if !provider.supports_streaming() {
-                continue;
-            }
-
-            if let Ok(stream) = provider.chat_stream(messages.clone(), tools.clone(), cancellation.clone()).await {
-                return Ok(stream);
-            }
-        }
-
-        Err(ProviderError::Other("No provider supports streaming".to_string()))
+        Err(last_error.unwrap_or_else(|| ProviderError::Unavailable("no usable provider".into())))
     }
 }

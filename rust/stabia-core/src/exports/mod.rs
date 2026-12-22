@@ -117,7 +117,7 @@ impl ExportOptions {
 
     /// For an agent consuming: everything the model saw during the session.
     pub const FULL: ExportParts = ExportParts::new(
-        ExportParts::READABLE.0
+        ExportOptions::READABLE.0
             | ExportParts::TOOL_RESULTS.0
             | ExportParts::THINKING.0
             | ExportParts::COMPACTION.0
@@ -380,8 +380,6 @@ pub struct ExportSource {
     pub recorded: bool,
     /// Newest agent folder path.
     pub dir: String,
-    /// Cache for child look-ups keyed by child agent ID.
-    children: HashMap<String, Option<ExportSource>>,
 }
 
 impl ExportSource {
@@ -391,8 +389,8 @@ impl ExportSource {
     /// chains folders via `continues` lines, or falls back to legacy `context.json` +
     /// transcript files for older sessions.
     pub fn load(agent_id: &str, model: Option<&str>) -> Option<Self> {
-        let paths = AppPaths::new();
-        let folder = SessionFolder::new(&paths, agent_id);
+        let logs = AppPaths::try_new().ok()?.logs_dir();
+        let folder = SessionFolder::new(&logs, agent_id);
 
         if !folder.exists() {
             return None;
@@ -400,12 +398,12 @@ impl ExportSource {
 
         let header = Self::read_session_header(&folder, agent_id, model);
         let (entries, recorded) = if folder.history_path.exists() {
-            let (lines, continues_chain) = Self::read_history_chain(&paths, agent_id);
+            let (lines, continues_chain) = Self::read_history_chain(&logs, agent_id);
             let entries = filter_continues(lines);
             // Chain may extend further — append prior-folder entries.
             let mut full_entries = entries.clone();
             for prev_id in &continues_chain {
-                let prev_folder = SessionFolder::new(&paths, prev_id);
+                let prev_folder = SessionFolder::new(&logs, prev_id);
                 if prev_folder.exists() && prev_folder.history_path.exists() {
                     if let Some(prev_lines) = SessionFolder::read_lines(&prev_folder.history_path) {
                         let prev_entries = filter_continues_raw(&prev_lines);
@@ -416,33 +414,26 @@ impl ExportSource {
             (full_entries, true)
         } else {
             let (entries, recorded) = Self::legacy_load(&folder);
-            let ended = entries.last().map(|e| e.at).or(header.ended);
-            (
-                entries,
-                if recorded {
-                    false
-                } else {
+            if recorded {
+                (entries, false)
+            } else {
                     // Mark with a note explaining why data is incomplete.
                     let mut prefixed = Vec::new();
                     prefixed.push(ExportEntry {
-                        at: DateTime::MIN_UTC,
+                        at: DateTime::<Utc>::MIN_UTC,
                         kind: ExportEntry::NOTE.to_string(),
-                        message: Some(ChatMessage {
-                            role: ChatRole::System,
-                            content: "Tool calls, their results and sub-agent conversations were \
+                        message: Some(ChatMessage::system(
+                            "Tool calls, their results and sub-agent conversations were \
                                     not recorded for this session (before stabia 0.9.30); the \
-                                    conversation is as it was shown."
-                                .to_string(),
-                            tool_call_id: None,
-                        }),
+                                    conversation is as it was shown.",
+                        )),
                         thinking: None,
                         from: None,
                         dir: folder.dir.to_string_lossy().into_owned(),
                     });
                     prefixed.extend(entries);
-                    prefixed
-                },
-            )
+                    (prefixed, false)
+            }
         };
 
         let started = entries.first().map(|e| e.at);
@@ -463,7 +454,6 @@ impl ExportSource {
             entries,
             recorded,
             dir: folder.dir.to_string_lossy().into_owned(),
-            children: HashMap::new(),
         })
     }
 
@@ -490,17 +480,13 @@ impl ExportSource {
                 entries,
                 recorded: true,
                 dir: dir.to_string(),
-                children: HashMap::new(),
             });
         }
         None
     }
 
-    /// Look up a child agent spawned by a specific entry.
-    ///
-    /// Searches every copy of the session folder tree, not just the one adjacent to
-    /// `at`. Concurrent-safe via internal cache.
-    pub fn child(&self, at: &ExportEntry, child_agent_id: &str) -> Option<&ExportSource> {
+    /// Loads the conversation of a child agent spawned by a specific entry.
+    pub fn child(&self, at: &ExportEntry, child_agent_id: &str) -> Option<ExportSource> {
         let header = ExportHeader {
             agent_id: child_agent_id.to_string(),
             title: self.header.title.clone(),
@@ -508,17 +494,7 @@ impl ExportSource {
             model: self.header.model.clone(),
             ..Default::default()
         };
-        Self::load_dir(
-            format!("{}/{}", at.dir, child_agent_id).as_str(),
-            header,
-        )
-        .map(|src| {
-            let src_clone = Box::new(src);
-            self.children.insert(child_agent_id.to_string(), Some(src_clone));
-            // Return reference to cached value
-            self.children.get(child_agent_id).and_then(|v| v.as_ref())
-        })
-        .flatten()
+        Self::load_dir(&format!("{}/{}", at.dir, child_agent_id), header)
     }
 
     // ---- helpers ---------------------------------------------------------------
@@ -563,7 +539,7 @@ impl ExportSource {
     }
 
     fn read_history_chain(
-        paths: &AppPaths,
+        logs: &std::path::Path,
         newest: &str,
     ) -> (Vec<HistoryLine>, Vec<String>) {
         // Walk backwards through continues links, collecting entries oldest-first.
@@ -573,7 +549,7 @@ impl ExportSource {
 
         while !seen.contains(&current) {
             seen.insert(current.clone());
-            let folder = SessionFolder::new(paths, &current);
+            let folder = SessionFolder::new(logs, &current);
             if let Some(raw_lines) = SessionFolder::read_lines(&folder.history_path) {
                 let lines: Vec<HistoryLine> = raw_lines.iter().filter_map(|t| HistoryLine::try_from(t).ok()).collect();
                 parts.push(lines);
@@ -613,7 +589,7 @@ impl ExportSource {
         if let Some(context_text) = SessionFolder::read_str(&folder.context_path) {
             if let Ok(messages) = serde_json::from_str::<Vec<serde_json::Value>>(&context_text) {
                 let mut entries = Vec::new();
-                let mut at = DateTime::MIN_UTC;
+                let mut at = DateTime::<Utc>::MIN_UTC;
                 for val in &messages {
                     if let Some(ts) = val.get("timestamp").and_then(|t| t.as_str()) {
                         if let Ok(dt) = DateTime::parse_from_rfc3339(ts) {
@@ -632,11 +608,7 @@ impl ExportSource {
                             entries.push(ExportEntry {
                                 at,
                                 kind: HISTORY_KIND_MESSAGE.to_string(),
-                                message: Some(ChatMessage {
-                                    role,
-                                    content: content.to_string(),
-                                    tool_call_id: None,
-                                }),
+                                message: Some(ChatMessage::new(role, content)),
                                 thinking: None,
                                 from: None,
                                 dir: folder.dir.to_string_lossy().into_owned(),
@@ -681,7 +653,7 @@ impl HistoryLine {
             .and_then(|v| v.as_str())
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
             .map(|dt| dt.with_timezone(&Utc))
-            .unwrap_or_else(|| DateTime::MIN_UTC);
+            .unwrap_or_else(|| DateTime::<Utc>::MIN_UTC);
 
         let kind = value
             .get("kind")
@@ -703,7 +675,7 @@ impl HistoryLine {
             DateTime::parse_from_rfc3339(s).ok().map(|dt| dt.with_timezone(&Utc))
         });
 
-        let message = value.get("message").map(Self::parse_message);
+        let message = value.get("message").and_then(Self::parse_message);
 
         let thinking = value
             .get("thinking")
@@ -752,10 +724,15 @@ impl HistoryLine {
             .and_then(|t| t.as_str())
             .map(String::from);
 
+        let tool_calls = value
+            .get("tool_calls")
+            .and_then(|c| serde_json::from_value(c.clone()).ok())
+            .unwrap_or_default();
+
         Some(ChatMessage {
-            role,
-            content,
             tool_call_id,
+            tool_calls,
+            ..ChatMessage::new(role, content)
         })
     }
 
@@ -923,13 +900,7 @@ impl InnerWriter<'_> {
             .then(|| 1usize)
             .unwrap_or_else(|| self.options.turns.max(1));
 
-        let skip = starts
-            .iter()
-            .rev()
-            .skip(want.saturating_sub(starts.len()))
-            .next()
-            .copied()
-            .unwrap_or(0);
+        let skip = starts[starts.len().saturating_sub(want)];
 
         all.into_iter().skip(skip).cloned().collect()
     }
@@ -937,7 +908,7 @@ impl InnerWriter<'_> {
     fn starts_turn(&self, e: &ExportEntry) -> bool {
         let is_user = matches!(
             (&e.kind, &e.message),
-            (history_line_kinds::MESSAGE, Some(ChatMessage { role: ChatRole::User, .. }))
+            (kind, Some(ChatMessage { role: ChatRole::User, .. })) if kind == history_line_kinds::MESSAGE
         );
         is_user && e.from != Some(Incoming::Nudge)
     }
@@ -1088,7 +1059,8 @@ impl InnerWriter<'_> {
                 return;
             }
 
-            self.heading(hashes, self.speaker_label(entry.from, in_child), entry.at);
+            let speaker = self.speaker_label(entry.from.as_ref(), in_child);
+            self.heading(hashes, &speaker, entry.at);
             self.paragraph(m.content.trim());
             self.messages += 1;
             return;
@@ -1101,7 +1073,7 @@ impl InnerWriter<'_> {
         // --- Assistant --------------------------------------------------------
         if is_summary(m) {
             if self.options.parts.has(ExportParts::COMPACTION) {
-                self.paragraph(&quote_block(summary_of(&m.content)));
+                self.paragraph(&quote_block(&summary_of(&m.content)));
             }
             return;
         }
@@ -1114,10 +1086,10 @@ impl InnerWriter<'_> {
             if let Some(ref thoughts) = entry.thinking {
                 if !thoughts.is_empty() {
                     self.paragraph(
-                        "<details><summary>Thinking</summary>\n\n"
+                        &("<details><summary>Thinking</summary>\n\n"
                             .to_string()
                             + &thoughts.join("\n\n")
-                            + "\n\n</details>",
+                            + "\n\n</details>"),
                     );
                 }
             }
@@ -1275,11 +1247,7 @@ mod tests {
 
     #[test]
     fn helper_is_summary_detects_marker() {
-        let msg = ChatMessage {
-            role: ChatRole::Assistant,
-            content: "<summary>\n\nthis is compressed text".to_string(),
-            tool_call_id: None,
-        };
+        let msg = ChatMessage::assistant("<summary>\n\nthis is compressed text");
         assert!(is_summary(&msg));
     }
 

@@ -50,8 +50,8 @@ impl ToolRegistry {
     pub fn new(default_work_dir: PathBuf) -> Self {
         Self {
             tools: HashMap::new(),
-            default_work_dir,
-            allowed_paths: vec![default_work_dir.clone()],
+            default_work_dir: default_work_dir.clone(),
+            allowed_paths: vec![default_work_dir],
         }
     }
 
@@ -92,6 +92,7 @@ impl ToolRegistry {
 
         // Create a context inheriting the default work dir.
         let ctx = ExecContext::new(self.default_work_dir.clone());
+        ctx.set_allowed_paths(self.allowed_paths.clone());
 
         // Attempt tool execution and wrap in job record.
         match tool.execute(args, &ctx).await {

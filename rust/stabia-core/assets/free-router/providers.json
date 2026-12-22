@@ -1,0 +1,2341 @@
+{
+  "schema": 1,
+  "providers": [
+    {
+      "id": "aclide",
+      "name": "ACLIDE",
+      "transport": "native",
+      "adapter": "aclide",
+      "kind": "chat",
+      "baseUrl": null,
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "agnes",
+      "name": "Agnes AI",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://apihub.agnes-ai.com/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "key-required",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "aihorde",
+      "name": "AI Horde",
+      "transport": "native",
+      "adapter": "aihorde",
+      "kind": "chat",
+      "baseUrl": "https://oai.aihorde.net/v1",
+      "requiresKey": false,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "ainative",
+      "name": "AINative Studio",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://api.ainative.studio/api/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "aion",
+      "name": "Aion Labs",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://api.aionlabs.ai/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "official",
+      "checked": "2026-11-28",
+      "access": "public-list"
+    },
+    {
+      "id": "airforce",
+      "name": "Api.Airforce",
+      "transport": "native",
+      "adapter": "airforce",
+      "kind": "chat",
+      "baseUrl": "https://api.airforce/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      },
+      "capabilities": {
+        "models": 23,
+        "agentic": 0,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 23
+      }
+    },
+    {
+      "id": "aisense",
+      "name": "AI SENSE",
+      "transport": "native",
+      "adapter": "keylessdecision",
+      "kind": "decision",
+      "baseUrl": null,
+      "requiresKey": false,
+      "chat": false,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "anyapi",
+      "name": "AnyAPI",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://api.anyapi.ai/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "key-required",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "apinex",
+      "name": "APINex",
+      "transport": "native",
+      "adapter": "apinex",
+      "kind": "chat",
+      "baseUrl": "https://api.apinex.bond/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "key-required",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "bai",
+      "name": "B.AI",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://api.b.ai/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "key-required",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "bazaarlink",
+      "name": "BazaarLink",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://bazaarlink.ai/api/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      },
+      "capabilities": {
+        "models": 11,
+        "agentic": 0,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 11
+      }
+    },
+    {
+      "id": "beatapi",
+      "name": "BeatAPI",
+      "transport": "native",
+      "adapter": "beatapi",
+      "kind": "chat",
+      "baseUrl": "https://api.beatapi.io/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "key-required",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "blaze",
+      "name": "BlazeAPI",
+      "transport": "native",
+      "adapter": "blaze",
+      "kind": "chat",
+      "baseUrl": "https://api.blazeapi.org/paid/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      },
+      "capabilities": {
+        "models": 30,
+        "agentic": 0,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 30
+      }
+    },
+    {
+      "id": "blockrun",
+      "name": "BlockRun",
+      "transport": "native",
+      "adapter": "blockrun",
+      "kind": "chat",
+      "baseUrl": "https://api.blockrun.ai/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      },
+      "capabilities": {
+        "models": 7,
+        "agentic": 0,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 7
+      }
+    },
+    {
+      "id": "brave",
+      "name": "Brave Search",
+      "transport": "native",
+      "adapter": "brave",
+      "kind": "search",
+      "baseUrl": null,
+      "requiresKey": true,
+      "chat": false,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "cartesia",
+      "name": "Cartesia",
+      "transport": "native",
+      "adapter": "cartesia",
+      "kind": "speech",
+      "baseUrl": null,
+      "requiresKey": true,
+      "chat": false,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "cerebras",
+      "name": "Cerebras",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://api.cerebras.ai/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": "https://cloud.cerebras.ai",
+      "note": null,
+      "signup": {
+        "url": "https://cloud.cerebras.ai",
+        "keyUrl": "https://cloud.cerebras.ai",
+        "free": {
+          "it": "Piano gratuito con limiti giornalieri.",
+          "en": "Free tier with daily limits."
+        },
+        "steps": [
+          {
+            "it": "Apri Cerebras Cloud e crea un account.",
+            "en": "Open Cerebras Cloud and create an account."
+          },
+          {
+            "it": "Nel menu scegli \"API Keys\" e crea una chiave.",
+            "en": "In the menu choose \"API Keys\" and create a key."
+          },
+          {
+            "it": "Copia la chiave e incollala qui.",
+            "en": "Copy the key and paste it here."
+          }
+        ]
+      },
+      "capabilities": {
+        "models": 4,
+        "agentic": 3,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 1
+      },
+      "trust": "official",
+      "checked": "2026-11-28",
+      "access": "key-required"
+    },
+    {
+      "id": "cheapllm",
+      "name": "cheapllm.shop",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://cheapllm.shop/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "clod",
+      "name": "CLōD",
+      "transport": "native",
+      "adapter": "clod",
+      "kind": "chat",
+      "baseUrl": "https://api.clod.io/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "key-required",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "cloudflare",
+      "name": "Cloudflare Workers AI",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": "https://dash.cloudflare.com/profile/api-tokens",
+      "note": null,
+      "settings": [
+        "accountId"
+      ],
+      "signup": {
+        "url": "https://dash.cloudflare.com/sign-up",
+        "keyUrl": "https://dash.cloudflare.com/profile/api-tokens",
+        "free": {
+          "it": "Workers AI ha una quota giornaliera gratuita.",
+          "en": "Workers AI has a free daily allowance."
+        },
+        "steps": [
+          {
+            "it": "Crea un account Cloudflare (gratuito).",
+            "en": "Create a (free) Cloudflare account."
+          },
+          {
+            "it": "Nella pagina principale copia il tuo \"Account ID\" (barra a destra).",
+            "en": "On the main page copy your \"Account ID\" (right sidebar)."
+          },
+          {
+            "it": "Vai su Profilo > API Tokens > \"Create Token\" e usa il modello \"Workers AI\".",
+            "en": "Go to Profile > API Tokens > \"Create Token\" and use the \"Workers AI\" template."
+          },
+          {
+            "it": "Copia il token e incolla qui token e Account ID.",
+            "en": "Copy the token and paste token and Account ID here."
+          }
+        ]
+      },
+      "capabilities": {
+        "models": 10,
+        "agentic": 7,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 3
+      },
+      "trust": "official",
+      "checked": "2026-11-28",
+      "access": "other"
+    },
+    {
+      "id": "cohere",
+      "name": "Cohere",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://api.cohere.ai/compatibility/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": "https://dashboard.cohere.com/api-keys",
+      "note": null,
+      "signup": {
+        "url": "https://dashboard.cohere.com",
+        "keyUrl": "https://dashboard.cohere.com/api-keys",
+        "needsCard": false,
+        "free": {
+          "it": "La chiave \"Trial\" e' gratuita con limiti di richieste.",
+          "en": "The \"Trial\" key is free with request limits."
+        },
+        "steps": [
+          {
+            "it": "Apri la dashboard di Cohere e registrati.",
+            "en": "Open the Cohere dashboard and sign up."
+          },
+          {
+            "it": "Vai su \"API Keys\": c'e' gia' una chiave Trial, oppure creane una.",
+            "en": "Go to \"API Keys\": a Trial key already exists, or create one."
+          },
+          {
+            "it": "Copia la chiave e incollala qui.",
+            "en": "Copy the key and paste it here."
+          }
+        ]
+      },
+      "capabilities": {
+        "models": 4,
+        "agentic": 4,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 0
+      },
+      "trust": "official",
+      "checked": "2026-11-28",
+      "access": "key-required"
+    },
+    {
+      "id": "custom",
+      "name": "Custom (OpenAI-compatible)",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "dreamprompting",
+      "name": "DreamPrompting",
+      "transport": "native",
+      "adapter": "dreamprompting",
+      "kind": "chat",
+      "baseUrl": "https://dreamprompting.com/api/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "key-required",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "electronhub",
+      "name": "ElectronHub",
+      "transport": "native",
+      "adapter": "electronhub",
+      "kind": "chat",
+      "baseUrl": "https://api.electronhub.ai/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      },
+      "capabilities": {
+        "models": 30,
+        "agentic": 0,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 30
+      }
+    },
+    {
+      "id": "exa",
+      "name": "Exa",
+      "transport": "native",
+      "adapter": "exa",
+      "kind": "search",
+      "baseUrl": null,
+      "requiresKey": true,
+      "chat": false,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "experiential",
+      "name": "Experiential Labs",
+      "transport": "native",
+      "adapter": "experiential",
+      "kind": "chat",
+      "baseUrl": "https://api.experientiallabs.ai/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "key-required",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "firecrawl",
+      "name": "Firecrawl",
+      "transport": "native",
+      "adapter": "firecrawl",
+      "kind": "search",
+      "baseUrl": null,
+      "requiresKey": true,
+      "chat": false,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "freeai",
+      "name": "Free.ai",
+      "transport": "native",
+      "adapter": "freeai",
+      "kind": "chat",
+      "baseUrl": null,
+      "requiresKey": true,
+      "chat": false,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "freeinference",
+      "name": "FreeInference",
+      "transport": "native",
+      "adapter": "freeinference",
+      "kind": "chat",
+      "baseUrl": "https://freeinference.org/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "freemodel",
+      "name": "FreeModel",
+      "transport": "native",
+      "adapter": "freemodel",
+      "kind": "chat",
+      "baseUrl": "https://freemodel.in/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "freetts",
+      "name": "FreeTTS",
+      "transport": "native",
+      "adapter": "freetts",
+      "kind": "speech",
+      "baseUrl": null,
+      "requiresKey": true,
+      "chat": false,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "gizmo",
+      "name": "Gizmo",
+      "transport": "native",
+      "adapter": "gizmo",
+      "kind": "chat",
+      "baseUrl": "https://api.gizmoplatforms.com/api/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "key-required",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "google",
+      "name": "Google AI Studio",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": "https://aistudio.google.com/apikey",
+      "note": null,
+      "signup": {
+        "url": "https://aistudio.google.com",
+        "keyUrl": "https://aistudio.google.com/apikey",
+        "needsCard": false,
+        "free": {
+          "it": "Piano gratuito con limiti giornalieri, senza carta.",
+          "en": "Free tier with daily limits, no card."
+        },
+        "steps": [
+          {
+            "it": "Apri Google AI Studio ed entra con il tuo account Google.",
+            "en": "Open Google AI Studio and sign in with your Google account."
+          },
+          {
+            "it": "Clicca \"Get API key\" e poi \"Create API key\".",
+            "en": "Click \"Get API key\", then \"Create API key\"."
+          },
+          {
+            "it": "Scegli un progetto (o lascia che ne crei uno) e copia la chiave.",
+            "en": "Pick a project (or let it create one) and copy the key."
+          },
+          {
+            "it": "Incolla qui la chiave.",
+            "en": "Paste the key here."
+          }
+        ]
+      },
+      "capabilities": {
+        "models": 9,
+        "agentic": 7,
+        "vision": 7,
+        "video": 0,
+        "chatOnly": 2
+      },
+      "trust": "official",
+      "checked": "2026-11-28",
+      "access": "other"
+    },
+    {
+      "id": "groq",
+      "name": "Groq",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://api.groq.com/openai/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": "https://console.groq.com/keys",
+      "note": null,
+      "signup": {
+        "url": "https://console.groq.com",
+        "keyUrl": "https://console.groq.com/keys",
+        "needsCard": false,
+        "free": {
+          "it": "Piano gratuito con limiti al minuto e al giorno, senza carta.",
+          "en": "Free tier with per-minute and per-day limits, no card."
+        },
+        "steps": [
+          {
+            "it": "Apri la console di Groq e registrati (email, Google o GitHub).",
+            "en": "Open the Groq console and sign up (email, Google or GitHub)."
+          },
+          {
+            "it": "Vai su \"API Keys\" e clicca \"Create API Key\".",
+            "en": "Go to \"API Keys\" and click \"Create API Key\"."
+          },
+          {
+            "it": "Dai un nome alla chiave e copiala: si vede una volta sola.",
+            "en": "Name the key and copy it: it is shown only once."
+          },
+          {
+            "it": "Incolla qui la chiave.",
+            "en": "Paste the key here."
+          }
+        ]
+      },
+      "capabilities": {
+        "models": 9,
+        "agentic": 7,
+        "vision": 1,
+        "video": 0,
+        "chatOnly": 2
+      },
+      "trust": "official",
+      "checked": "2026-11-28",
+      "access": "key-required"
+    },
+    {
+      "id": "halx",
+      "name": "HAL-X",
+      "transport": "native",
+      "adapter": "keylessdecision",
+      "kind": "decision",
+      "baseUrl": null,
+      "requiresKey": false,
+      "chat": false,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "huggingface",
+      "name": "HuggingFace Router",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://router.huggingface.co/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": "https://huggingface.co/settings/tokens",
+      "note": null,
+      "signup": {
+        "url": "https://huggingface.co/join",
+        "keyUrl": "https://huggingface.co/settings/tokens",
+        "needsCard": false,
+        "free": {
+          "it": "Quota gratuita mensile per i provider di inferenza.",
+          "en": "Free monthly quota for inference providers."
+        },
+        "steps": [
+          {
+            "it": "Crea un account su Hugging Face.",
+            "en": "Create a Hugging Face account."
+          },
+          {
+            "it": "Apri Settings > Access Tokens e clicca \"Create new token\".",
+            "en": "Open Settings > Access Tokens and click \"Create new token\"."
+          },
+          {
+            "it": "Scegli il tipo \"Read\", poi copia il token.",
+            "en": "Choose the \"Read\" type, then copy the token."
+          },
+          {
+            "it": "Incollalo qui.",
+            "en": "Paste it here."
+          }
+        ]
+      },
+      "capabilities": {
+        "models": 3,
+        "agentic": 3,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 0
+      },
+      "trust": "gateway",
+      "checked": "2026-11-28",
+      "access": "public-list"
+    },
+    {
+      "id": "inferbase",
+      "name": "Inferbase",
+      "transport": "native",
+      "adapter": "inferbase",
+      "kind": "chat",
+      "baseUrl": "https://api.inferbase.ai/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "iteracompute",
+      "name": "IteraCompute",
+      "transport": "native",
+      "adapter": "iteracompute",
+      "kind": "chat",
+      "baseUrl": "https://api.iteracompute.com/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "jamai",
+      "name": "JamAI Base",
+      "transport": "native",
+      "adapter": "jamai",
+      "kind": "chat",
+      "baseUrl": null,
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "keenable",
+      "name": "Keenable",
+      "transport": "native",
+      "adapter": "keenable",
+      "kind": "search",
+      "baseUrl": null,
+      "requiresKey": false,
+      "chat": false,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "kenari",
+      "name": "Kenari",
+      "transport": "native",
+      "adapter": "kenari",
+      "kind": "chat",
+      "baseUrl": "https://kenari.id/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      },
+      "capabilities": {
+        "models": 15,
+        "agentic": 0,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 15
+      }
+    },
+    {
+      "id": "kilo",
+      "name": "Kilo Gateway",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://api.kilo.ai/api/gateway/v1",
+      "requiresKey": false,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "signup": {
+        "noSignup": true,
+        "url": "https://kilo.ai",
+        "free": {
+          "it": "I modelli con \":free\" si usano senza pagare.",
+          "en": "Models ending in \":free\" cost nothing."
+        },
+        "steps": [
+          {
+            "it": "Nessuna registrazione necessaria per i modelli gratuiti.",
+            "en": "No sign-up needed for free models."
+          },
+          {
+            "it": "Lascia la chiave vuota e premi Verifica.",
+            "en": "Leave the key empty and press Verify."
+          }
+        ]
+      },
+      "capabilities": {
+        "models": 12,
+        "agentic": 12,
+        "vision": 4,
+        "video": 2,
+        "chatOnly": 0
+      },
+      "trust": "gateway",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "I modelli gratuiti possono registrare i tuoi prompt e usarli per addestrare i modelli: non per codice o dati riservati.",
+        "en": "Free models may log your prompts and use them for training: not for private code or data."
+      }
+    },
+    {
+      "id": "kiosapi",
+      "name": "KiosAPI",
+      "transport": "native",
+      "adapter": "kiosapi",
+      "kind": "chat",
+      "baseUrl": "https://api.kiosapi.id/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      },
+      "capabilities": {
+        "models": 3,
+        "agentic": 0,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 3
+      }
+    },
+    {
+      "id": "linkup",
+      "name": "Linkup",
+      "transport": "native",
+      "adapter": "linkup",
+      "kind": "search",
+      "baseUrl": null,
+      "requiresKey": true,
+      "chat": false,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "llm7",
+      "name": "LLM7",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://api.llm7.io/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "signup": {
+        "noSignup": true,
+        "url": "https://llm7.io",
+        "free": {
+          "it": "Gratuito e senza registrazione: va bene una chiave qualsiasi, per esempio \"unused\".",
+          "en": "Free with no sign-up: any key works, for example \"unused\"."
+        },
+        "steps": [
+          {
+            "it": "Nessuna registrazione necessaria.",
+            "en": "No sign-up needed."
+          },
+          {
+            "it": "Nel campo chiave scrivi: unused",
+            "en": "In the key field type: unused"
+          },
+          {
+            "it": "Premi Verifica: il limite e' di circa 100 richieste al minuto.",
+            "en": "Press Verify: the limit is about 100 requests per minute."
+          }
+        ]
+      },
+      "capabilities": {
+        "models": 3,
+        "agentic": 2,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 1
+      },
+      "trust": "gateway",
+      "checked": "2026-11-28",
+      "access": "public-list"
+    },
+    {
+      "id": "llmtr",
+      "name": "LLMTR",
+      "transport": "native",
+      "adapter": "llmtr",
+      "kind": "chat",
+      "baseUrl": "https://llmtr.com/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      },
+      "capabilities": {
+        "models": 17,
+        "agentic": 0,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 17
+      }
+    },
+    {
+      "id": "logfare",
+      "name": "Logfare",
+      "transport": "native",
+      "adapter": "logfare",
+      "kind": "chat",
+      "baseUrl": "https://logfare.ai/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "longcat",
+      "name": "LongCat",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://api.longcat.chat/openai/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "official",
+      "checked": "2026-11-28",
+      "access": "key-required"
+    },
+    {
+      "id": "lucidity",
+      "name": "Lucidity Composite",
+      "transport": "native",
+      "adapter": "lucidity",
+      "kind": "chat",
+      "baseUrl": "https://composite.lucidity.sh/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      },
+      "capabilities": {
+        "models": 24,
+        "agentic": 0,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 24
+      }
+    },
+    {
+      "id": "meldport",
+      "name": "Meldport",
+      "transport": "native",
+      "adapter": "meldport",
+      "kind": "speech",
+      "baseUrl": "https://api.meldport.com/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      },
+      "capabilities": {
+        "models": 6,
+        "agentic": 0,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 6
+      }
+    },
+    {
+      "id": "mistral",
+      "name": "Mistral",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://api.mistral.ai/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": "https://console.mistral.ai/api-keys",
+      "note": null,
+      "signup": {
+        "url": "https://console.mistral.ai",
+        "keyUrl": "https://console.mistral.ai/api-keys",
+        "free": {
+          "it": "Il piano \"Experiment\" e' gratuito; puo' chiedere la verifica del telefono.",
+          "en": "The \"Experiment\" plan is free; it may ask for phone verification."
+        },
+        "steps": [
+          {
+            "it": "Apri la console di Mistral e crea un account.",
+            "en": "Open the Mistral console and create an account."
+          },
+          {
+            "it": "Scegli il piano gratuito \"Experiment\" e conferma i dati richiesti.",
+            "en": "Choose the free \"Experiment\" plan and confirm the requested details."
+          },
+          {
+            "it": "Vai su \"API Keys\" e clicca \"Create new key\".",
+            "en": "Go to \"API Keys\" and click \"Create new key\"."
+          },
+          {
+            "it": "Copia la chiave e incollala qui.",
+            "en": "Copy the key and paste it here."
+          }
+        ]
+      },
+      "capabilities": {
+        "models": 7,
+        "agentic": 7,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 0
+      },
+      "trust": "official",
+      "checked": "2026-11-28",
+      "access": "key-required"
+    },
+    {
+      "id": "modelscope",
+      "name": "ModelScope",
+      "transport": "native",
+      "adapter": "modelscope",
+      "kind": "chat",
+      "baseUrl": "https://api-inference.modelscope.cn/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "official",
+      "checked": "2026-11-28",
+      "access": "unreachable"
+    },
+    {
+      "id": "moondream",
+      "name": "Moondream",
+      "transport": "native",
+      "adapter": "moondream",
+      "kind": "vision",
+      "baseUrl": null,
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "nabh",
+      "name": "nabh.cloud",
+      "transport": "native",
+      "adapter": "nabh",
+      "kind": "chat",
+      "baseUrl": "https://api.nabh.cloud/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "key-required",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "nara",
+      "name": "NaraRouter",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://router.bynara.id/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "navy",
+      "name": "NavyAI",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://api.navy/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "novai",
+      "name": "NovAI",
+      "transport": "native",
+      "adapter": "novai",
+      "kind": "chat",
+      "baseUrl": "https://aiapi-pro.com/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      },
+      "capabilities": {
+        "models": 3,
+        "agentic": 0,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 3
+      }
+    },
+    {
+      "id": "nvidia",
+      "name": "NVIDIA NIM",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://integrate.api.nvidia.com/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": "https://build.nvidia.com",
+      "note": null,
+      "signup": {
+        "url": "https://build.nvidia.com",
+        "keyUrl": "https://build.nvidia.com",
+        "free": {
+          "it": "Crediti gratuiti per provare i modelli; puo' chiedere la verifica del telefono.",
+          "en": "Free credits to try models; it may ask for phone verification."
+        },
+        "steps": [
+          {
+            "it": "Apri build.nvidia.com ed entra con un account NVIDIA (creane uno se manca).",
+            "en": "Open build.nvidia.com and sign in with an NVIDIA account (create one if needed)."
+          },
+          {
+            "it": "Scegli un modello e clicca \"Get API Key\".",
+            "en": "Pick a model and click \"Get API Key\"."
+          },
+          {
+            "it": "Genera la chiave, copiala e incollala qui.",
+            "en": "Generate the key, copy it and paste it here."
+          }
+        ]
+      },
+      "capabilities": {
+        "models": 13,
+        "agentic": 11,
+        "vision": 1,
+        "video": 0,
+        "chatOnly": 2
+      },
+      "trust": "official",
+      "checked": "2026-11-28",
+      "access": "public-list"
+    },
+    {
+      "id": "ollama",
+      "name": "Ollama Cloud",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://ollama.com/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "signup": {
+        "url": "https://ollama.com/signup",
+        "keyUrl": "https://ollama.com/settings/keys",
+        "free": {
+          "it": "Modelli cloud con quota gratuita.",
+          "en": "Cloud models with a free allowance."
+        },
+        "steps": [
+          {
+            "it": "Crea un account su ollama.com.",
+            "en": "Create an account on ollama.com."
+          },
+          {
+            "it": "Apri Settings > Keys e crea una chiave API.",
+            "en": "Open Settings > Keys and create an API key."
+          },
+          {
+            "it": "Copia la chiave e incollala qui.",
+            "en": "Copy the key and paste it here."
+          }
+        ]
+      },
+      "capabilities": {
+        "models": 11,
+        "agentic": 9,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 2
+      },
+      "trust": "official",
+      "checked": "2026-11-28",
+      "access": "public-list"
+    },
+    {
+      "id": "onomeo",
+      "name": "onomeo",
+      "transport": "native",
+      "adapter": "onomeo",
+      "kind": "chat",
+      "baseUrl": "https://onomeo.com/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "key-required",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode Zen",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://opencode.ai/zen/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "capabilities": {
+        "models": 10,
+        "agentic": 0,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 10
+      },
+      "trust": "gateway",
+      "checked": "2026-11-28",
+      "access": "public-list"
+    },
+    {
+      "id": "openrouter",
+      "name": "OpenRouter",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": "https://openrouter.ai/keys",
+      "note": "Richiede un account gratuito OpenRouter; solo i modelli a costo zero.",
+      "signup": {
+        "url": "https://openrouter.ai",
+        "keyUrl": "https://openrouter.ai/keys",
+        "needsCard": false,
+        "free": {
+          "it": "I modelli che finiscono con \":free\" non costano.",
+          "en": "Models ending in \":free\" cost nothing."
+        },
+        "steps": [
+          {
+            "it": "Apri OpenRouter ed entra (Google, GitHub o email).",
+            "en": "Open OpenRouter and sign in (Google, GitHub or email)."
+          },
+          {
+            "it": "Vai su \"Keys\" e clicca \"Create Key\".",
+            "en": "Go to \"Keys\" and click \"Create Key\"."
+          },
+          {
+            "it": "Copia la chiave e incollala qui.",
+            "en": "Copy the key and paste it here."
+          }
+        ]
+      },
+      "capabilities": {
+        "models": 11,
+        "agentic": 11,
+        "vision": 6,
+        "video": 4,
+        "chatOnly": 0
+      },
+      "trust": "gateway",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "I modelli gratuiti possono registrare i tuoi prompt e usarli per addestrare i modelli: non per codice o dati riservati.",
+        "en": "Free models may log your prompts and use them for training: not for private code or data."
+      }
+    },
+    {
+      "id": "orcarouter",
+      "name": "OrcaRouter",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://api.orcarouter.ai/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      },
+      "capabilities": {
+        "models": 5,
+        "agentic": 0,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 5
+      }
+    },
+    {
+      "id": "outcrawl",
+      "name": "Outcrawl",
+      "transport": "native",
+      "adapter": "outcrawl",
+      "kind": "search",
+      "baseUrl": null,
+      "requiresKey": true,
+      "chat": false,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "ovh",
+      "name": "OVH AI Endpoints",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
+      "requiresKey": false,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "trust": "official",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "capabilities": {
+        "models": 6,
+        "agentic": 0,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 6
+      }
+    },
+    {
+      "id": "parallel",
+      "name": "Parallel",
+      "transport": "native",
+      "adapter": "parallel",
+      "kind": "search",
+      "baseUrl": null,
+      "requiresKey": false,
+      "chat": false,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "plugsky",
+      "name": "Plugsky",
+      "transport": "native",
+      "adapter": "plugsky",
+      "kind": "chat",
+      "baseUrl": "https://plugsky.com/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      },
+      "capabilities": {
+        "models": 2,
+        "agentic": 0,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 2
+      }
+    },
+    {
+      "id": "pollinations",
+      "name": "Pollinations",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://gen.pollinations.ai/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "capabilities": {
+        "models": 1,
+        "agentic": 0,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 1
+      },
+      "trust": "gateway",
+      "checked": "2026-11-28",
+      "access": "public-list"
+    },
+    {
+      "id": "powertokens",
+      "name": "PowerTokens",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://api.powertokens.ai/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "key-required",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "puter",
+      "name": "Puter",
+      "transport": "native",
+      "adapter": "puter",
+      "kind": "chat",
+      "baseUrl": null,
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "qianfan",
+      "name": "Baidu Qianfan",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://qianfan.baidubce.com/v2",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "official",
+      "checked": "2026-11-28",
+      "access": "key-required"
+    },
+    {
+      "id": "radeon",
+      "name": "AMD Radeon Cloud",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://developer.amd.com.cn/radeon/api/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "unreachable",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "reka",
+      "name": "Reka",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://api.reka.ai/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "official",
+      "checked": "2026-11-28",
+      "access": "key-required"
+    },
+    {
+      "id": "requesty",
+      "name": "Requesty",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://router.requesty.ai/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "gateway",
+      "checked": "2026-11-28",
+      "access": "public-list"
+    },
+    {
+      "id": "rime",
+      "name": "Rime",
+      "transport": "native",
+      "adapter": "rime",
+      "kind": "speech",
+      "baseUrl": null,
+      "requiresKey": true,
+      "chat": false,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "router9",
+      "name": "Router9",
+      "transport": "native",
+      "adapter": "router9",
+      "kind": "chat",
+      "baseUrl": "https://api.router9.com/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "routeway",
+      "name": "Routeway",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://api.routeway.ai/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      },
+      "capabilities": {
+        "models": 7,
+        "agentic": 0,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 7
+      }
+    },
+    {
+      "id": "sail",
+      "name": "Sail Research",
+      "transport": "native",
+      "adapter": "sail",
+      "kind": "chat",
+      "baseUrl": null,
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "sealion",
+      "name": "SEA-LION",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://api.sea-lion.ai/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "official",
+      "checked": "2026-11-28",
+      "access": "key-required"
+    },
+    {
+      "id": "septor",
+      "name": "Septor Labs",
+      "transport": "native",
+      "adapter": "septor",
+      "kind": "chat",
+      "baseUrl": "https://api.septorlabs.com/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "key-required",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "serpsearch",
+      "name": "SerpSearch",
+      "transport": "native",
+      "adapter": "serpsearch",
+      "kind": "search",
+      "baseUrl": null,
+      "requiresKey": true,
+      "chat": false,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "siliconflow",
+      "name": "SiliconFlow",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://api.siliconflow.com/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "official",
+      "checked": "2026-11-28",
+      "access": "key-required"
+    },
+    {
+      "id": "silvr",
+      "name": "SilvR AI",
+      "transport": "native",
+      "adapter": "silvr",
+      "kind": "chat",
+      "baseUrl": "https://api.silvrai.net/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      },
+      "capabilities": {
+        "models": 4,
+        "agentic": 0,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 4
+      }
+    },
+    {
+      "id": "simplellm",
+      "name": "SimpleLLM",
+      "transport": "native",
+      "adapter": "simplellm",
+      "kind": "chat",
+      "baseUrl": "https://api.simplellm.eu/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "key-required",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "speechflow",
+      "name": "SpeechFlow",
+      "transport": "native",
+      "adapter": "speechflow",
+      "kind": "speech",
+      "baseUrl": null,
+      "requiresKey": true,
+      "chat": false,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "speechify",
+      "name": "Speechify",
+      "transport": "native",
+      "adapter": "speechify",
+      "kind": "speech",
+      "baseUrl": null,
+      "requiresKey": true,
+      "chat": false,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "speka",
+      "name": "Speka",
+      "transport": "native",
+      "adapter": "speka",
+      "kind": "chat",
+      "baseUrl": "https://speka.me/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "tavily",
+      "name": "Tavily",
+      "transport": "native",
+      "adapter": "tavily",
+      "kind": "search",
+      "baseUrl": null,
+      "requiresKey": true,
+      "chat": false,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "typecast",
+      "name": "Typecast",
+      "transport": "native",
+      "adapter": "typecast",
+      "kind": "speech",
+      "baseUrl": null,
+      "requiresKey": true,
+      "chat": false,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "typhoon",
+      "name": "Typhoon",
+      "transport": "native",
+      "adapter": "typhoon",
+      "kind": "chat",
+      "baseUrl": "https://api.opentyphoon.ai/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "official",
+      "checked": "2026-11-28",
+      "access": "rate-limited"
+    },
+    {
+      "id": "unorouter",
+      "name": "UnoRouter",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://api.unorouter.com/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      },
+      "capabilities": {
+        "models": 30,
+        "agentic": 0,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 30
+      }
+    },
+    {
+      "id": "varosity",
+      "name": "Varosity",
+      "transport": "native",
+      "adapter": "varosity",
+      "kind": "media",
+      "baseUrl": null,
+      "requiresKey": true,
+      "chat": false,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    },
+    {
+      "id": "volcengine",
+      "name": "Volcengine Ark",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://ark.cn-beijing.volces.com/api/v3",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "official",
+      "checked": "2026-11-28",
+      "access": "unreachable"
+    },
+    {
+      "id": "waterfall",
+      "name": "Waterfall",
+      "transport": "native",
+      "adapter": "waterfall",
+      "kind": "chat",
+      "baseUrl": "https://api.getwaterfall.org/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      },
+      "capabilities": {
+        "models": 12,
+        "agentic": 0,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 12
+      }
+    },
+    {
+      "id": "xfyun",
+      "name": "iFlytek Spark",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://spark-api-open.xf-yun.com/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "official",
+      "checked": "2026-11-28",
+      "access": "unreachable"
+    },
+    {
+      "id": "xkiro",
+      "name": "xKiro",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://api.xkiro.com/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "public-list",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      },
+      "capabilities": {
+        "models": 30,
+        "agentic": 0,
+        "vision": 0,
+        "video": 0,
+        "chatOnly": 30
+      }
+    },
+    {
+      "id": "zhipu",
+      "name": "Zhipu AI",
+      "transport": "openai",
+      "adapter": "openai-compat",
+      "kind": "chat",
+      "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": true,
+      "signupUrl": null,
+      "note": null,
+      "capabilities": {
+        "models": 3,
+        "agentic": 3,
+        "vision": 1,
+        "video": 0,
+        "chatOnly": 0
+      },
+      "trust": "official",
+      "checked": "2026-11-28",
+      "access": "key-required"
+    },
+    {
+      "id": "zro",
+      "name": "Zro (MoonMath.ai)",
+      "transport": "native",
+      "adapter": "zro",
+      "kind": "chat",
+      "baseUrl": "https://zro.moonmath.ai/v1",
+      "requiresKey": true,
+      "chat": true,
+      "hasModels": false,
+      "signupUrl": null,
+      "note": null,
+      "trust": "community",
+      "checked": "2026-11-28",
+      "access": "key-required",
+      "warning": {
+        "it": "Gateway di terzi, non ufficiale: i tuoi prompt passano da un intermediario sconosciuto che può registrarli. Non usarlo per codice o dati riservati.",
+        "en": "Unofficial third-party gateway: your prompts go through an unknown intermediary that may log them. Do not use it for private code or data."
+      }
+    }
+  ]
+}

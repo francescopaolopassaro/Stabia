@@ -13,7 +13,19 @@ use std::sync::RwLock;
 use once_cell::sync::Lazy;
 
 /// Core validation helpers — public so other modules can call them directly.
+
+/// Internal modulus-97 helper for IBAN validation.
+fn mod97(digits: &[u8]) -> i32 {
+    let mut rem = 0i32;
+    for &d in digits {
+        rem = ((rem * 10) + (d as i32)) % 97;
+    }
+    rem
+}
+
 pub mod V {
+    use super::mod97;
+
     /// Remove whitespace/dot/hyphen separators.
     pub fn clean_seps(s: &str) -> String {
         s.chars()
@@ -49,7 +61,7 @@ pub mod V {
             })
             .collect();
 
-        Self::mod97(num_str.as_bytes()) == 1
+        mod97(num_str.as_bytes()) == 1
     }
 
     // ════════════════════════════════════════════════════════════════
@@ -331,7 +343,7 @@ pub mod V {
             if check == 10 {
                 return false;
             }
-            check == (clean[9] as i32 - '0' as i32)
+            check == clean.chars().nth(9).unwrap() as i32 - '0' as i32
         } else {
             true
         }
@@ -496,9 +508,9 @@ pub mod V {
         if clean.len() != 9 {
             return false;
         }
-        if !clean[..2].chars().all(|c| c.is_ascii_alpha())
+        if !clean[..2].chars().all(|c| c.is_ascii_alphabetic())
             || !clean[2..8].chars().all(|c| c.is_ascii_digit())
-            || !clean[8..9].chars().all(|c| c.is_ascii_alpha())
+            || !clean[8..9].chars().all(|c| c.is_ascii_alphabetic())
         {
             return false;
         }
@@ -615,22 +627,13 @@ pub mod V {
 }
 
 // ────────────────────────────────────────────────────────────────────────
-// Internal: modulus-97 helper used by the IBAN validator.
-// ────────────────────────────────────────────────────────────────────────
-
-fn mod97(digits: &[u8]) -> i32 {
-    let mut rem = 0i32;
-    for &d in digits {
-        rem = ((rem * 10) + (d as i32)) % 97;
-    }
-    rem
-}
-
-// ────────────────────────────────────────────────────────────────────────
 // ValidatorRegistry — singleton mapping name → closure.
 // ────────────────────────────────────────────────────────────────────────
 
-type ValidatorFn = Box<dyn for<'a> Fn(&'a str) -> bool + Send + Sync>;
+/// A shared validator, as returned by [`ValidatorRegistry::try_get`].
+pub type ValidatorHandle = ValidatorFn;
+
+type ValidatorFn = std::sync::Arc<dyn for<'a> Fn(&'a str) -> bool + Send + Sync>;
 
 pub struct ValidatorRegistry {
     validators: RwLock<HashMap<String, ValidatorFn>>,
@@ -648,7 +651,7 @@ impl ValidatorRegistry {
     /// Global accessor.
     pub fn instance() -> &'static Self {
         static REGISTRY: Lazy<ValidatorRegistry> = Lazy::new(ValidatorRegistry::new);
-        REGISTRY
+        &REGISTRY
     }
 
     /// Register a custom validator by name (uppercased).
@@ -657,7 +660,7 @@ impl ValidatorRegistry {
             .validators
             .write()
             .unwrap()
-            .insert(name.to_uppercase(), Box::new(validator));
+            .insert(name.to_uppercase(), std::sync::Arc::new(validator));
     }
 
     /// Unregister a validator by name. Returns true if present.
@@ -680,16 +683,13 @@ impl ValidatorRegistry {
     }
 
     /// Look up a validator by name (case-insensitive via uppercasing).
-    pub fn try_get(name: &str) -> Option<Box<dyn Fn(&str) -> bool>> {
+    pub fn try_get(name: &str) -> Option<ValidatorHandle> {
         Self::instance()
             .validators
             .read()
             .unwrap()
             .get(name)
-            .map(|v| {
-                let f = v.clone();
-                move |input: &str| f(input)
-            })
+            .cloned()
     }
 
     /// Insert a validator internally (called during init / restore_defaults).
@@ -706,7 +706,7 @@ fn restore_defaults(map: &mut HashMap<String, ValidatorFn>) {
     use crate::privacy_guard::validator_registry::V;
     macro_rules! add {
         ($name:expr, $func:ident) => {
-            map.insert($name.to_uppercase(), Box::new(V::$func));
+            map.insert($name.to_uppercase(), std::sync::Arc::new(V::$func));
         };
     }
 

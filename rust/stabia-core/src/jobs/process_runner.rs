@@ -2,15 +2,13 @@
 /// Equivalent to C# `ProcessRunner` from KodinnCli.Core.Execution (~700 lines).
 
 use std::collections::HashMap;
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+
+use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{anyhow, Context as _};
-use tokio::io::{AsyncRead, AsyncReadExt, BufReader};
+use anyhow::anyhow;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
-use tokio::sync::Mutex;
 
 use super::exec_context::ExecContext;
 
@@ -68,120 +66,86 @@ impl ProcessResult {
     }
 }
 
-/// Bounded buffer that spills overflow to a file.
+/// Keeps the end of a stream in memory and, once it overflows, the whole of it in a file.
 struct StreamCapture {
-    tail: Arc<Mutex<String>>,
-    max_chars: usize,
-    spill_writer: Arc<Mutex<Option<tokio::fs::File>>>,
-    spill_path: Arc<Mutex<Option<PathBuf>>>,
-    total_bytes: Arc<Mutex<u64>>,
-    overflowed: bool,
+    name: &'static str,
+    max_bytes: usize,
+    spill_dir: Option<PathBuf>,
+    tail: Vec<u8>,
+    spill: Option<(PathBuf, tokio::fs::File)>,
+    total: u64,
 }
 
 impl StreamCapture {
-    fn new(max_chars: usize, spill_dir: Option<PathBuf>) -> Self {
+    fn new(name: &'static str, max_bytes: usize, spill_dir: Option<PathBuf>) -> Self {
         Self {
-            tail: Arc::new(Mutex::new(String::new())),
-            max_chars,
-            spill_writer: Arc::new(Mutex::new(None)),
-            spill_path: Arc::new(Mutex::new(None)),
-            total_bytes: Arc::new(Mutex::new(0)),
-            overflowed: false,
+            name,
+            max_bytes,
+            spill_dir,
+            tail: Vec::new(),
+            spill: None,
+            total: 0,
         }
     }
 
-    /// Open the spill file on first overflow.
-    async fn open_spill(&mut self, name: &str, spill_dir: &Path) {
-        // Double-check under lock so we don't open twice
-        {
-            let path_lock = self.spill_path.lock().await;
-            if path_lock.is_some() {
-                return;
-            }
-            drop(path_lock);
-        }
-
-        if let Ok(f) = tokio::fs::File::create(spill_dir.join(name)).await {
-            self.spill_writer.lock().await.replace(f);
-            let path = spill_dir.join(name);
-            self.spill_path.lock().await.replace(path.clone());
-            // Write accumulated tail so far
-            let tail = self.tail.lock().await.clone();
-            if !tail.is_empty() {
-                if let Some(ref mut w) = *self.spill_writer.lock().await {
-                    let _ = w.write_all(tail.as_bytes()).await;
-                    let _ = w.write_all(b"\n").await;
-                    let _ = w.flush().await;
+    async fn push(&mut self, bytes: &[u8]) {
+        let first_overflow = self.total as usize <= self.max_bytes
+            && self.total as usize + bytes.len() > self.max_bytes;
+        self.total += bytes.len() as u64;
+        if first_overflow {
+            if let Some(dir) = &self.spill_dir {
+                let path = dir.join(format!("{}-{}.spill", self.name, uuid::Uuid::new_v4()));
+                if let Ok(mut file) = tokio::fs::File::create(&path).await {
+                    // Nothing has been dropped from the tail yet.
+                    if file.write_all(&self.tail).await.is_ok() {
+                        self.spill = Some((path, file));
+                    }
                 }
-                self.tail.lock().await.clear();
             }
+        }
+        if let Some((_, file)) = &mut self.spill {
+            let _ = file.write_all(bytes).await;
+        }
+        self.tail.extend_from_slice(bytes);
+        if self.tail.len() > self.max_bytes {
+            self.tail.drain(..self.tail.len() - self.max_bytes);
         }
     }
 
-    /// Add a line to this capture, flushing to spill when needed.
-    async fn add_line(&mut self, line: &str, spill_dir: Option<&Path>) {
-        let line_len = line.len() + 1; // +1 for newline
-        *self.total_bytes.lock().await += line_len as u64;
-
-        // Check if spill file is already open
-        if self.spill_writer.lock().await.is_some() {
-            // Spill file is already open — write directly
-            let mut lock = self.spill_writer.lock().await;
-            if let Some(ref mut w) = *lock {
-                let _ = w.write_all(line.as_bytes()).await;
-                let _ = w.write_all(b"\n").await;
-                let _ = w.flush().await;
-            }
-            return;
+    async fn read_from<R: AsyncRead + Unpin>(&mut self, mut stream: R) {
+        let mut chunk = [0u8; 8192];
+        while let Ok(n @ 1..) = stream.read(&mut chunk).await {
+            self.push(&chunk[..n]).await;
         }
-
-        // Spill not yet open — accumulate in memory tail
-        self.tail.lock().await.push_str(line);
-        self.tail.lock().await.push('\n');
-
-        // Check if we've exceeded the limit
-        let tail_len = self.tail.lock().await.len();
-        if tail_len > self.max_chars {
-            self.overflowed = true;
-            // Trim tail to keep bounded
-            let excess = tail_len - self.max_chars;
-            let mut tail = self.tail.lock().await;
-            *tail = tail[excess..].to_string();
-            
-            // Open spill file now
-            if let Some(dir) = spill_dir {
-                self.open_spill("output.spill", dir).await;
-            }
+        if let Some((_, file)) = &mut self.spill {
+            let _ = file.flush().await;
         }
     }
 
     fn text(&self) -> String {
-        let tail = self.tail.blocking_lock();
-        let text = (*tail).clone();
-        drop(tail);
-        
-        if !self.overflowed {
-            return text;
+        if self.total as usize <= self.max_bytes {
+            return String::from_utf8_lossy(&self.tail).into_owned();
         }
-        let where_msg = self.spill_path.blocking_lock();
-        let path_ref = where_msg.as_ref();
-        let where_str = if let Some(p) = path_ref {
-            format!("full output in {}", p.display())
-        } else {
-            "no file could be written".to_string()
+        // The cut may fall inside a character.
+        let start = self
+            .tail
+            .iter()
+            .position(|b| b & 0xC0 != 0x80)
+            .unwrap_or(0);
+        let location = match &self.spill {
+            Some((path, _)) => format!("full output in {}", path.display()),
+            None => "no file could be written".to_string(),
         };
-        drop(where_msg);
         format!(
-            "[... earlier output elided; showing the last {} chars ({} total), {} ...]\n{}",
-            self.max_chars,
-            text.len(),
-            where_str,
-            text
+            "[... earlier output elided; showing the last {} bytes of {}, {location} ...]\n{}",
+            self.tail.len() - start,
+            self.total,
+            String::from_utf8_lossy(&self.tail[start..])
         )
     }
 
     fn spill_path(&self) -> Option<PathBuf> {
-        self.spill_path.blocking_lock().clone()
+        self.spill.as_ref().map(|(path, _)| path.clone())
     }
 }
 
@@ -224,7 +188,7 @@ pub async fn execute_shell(
     spec: &RunSpec,
     ctx: &ExecContext,
 ) -> anyhow::Result<ProcessResult> {
-    let timeout_duration = spec.timeout.or(ctx.get_timeout());
+    let timeout_duration: Option<Duration> = spec.timeout.or(ctx.timeout);
     let spawn_dir = spec.work_dir.as_ref().unwrap_or(&ctx.work_dir);
 
     let mut cmd = Command::new(program);
@@ -250,81 +214,53 @@ pub async fn execute_shell(
         anyhow!("Failed to spawn '{}': {}", program, e)
     })?;
 
-    let output_dir = ctx.output_dir.clone();
+    let stdout = child.stdout.take().ok_or_else(|| anyhow!("No stdout"))?;
+    let stderr = child.stderr.take().ok_or_else(|| anyhow!("No stderr"))?;
+    let mut out = StreamCapture::new("stdout", MAX_CAPTURED_CHARS, ctx.output_dir.clone());
+    let mut err = StreamCapture::new("stderr", MAX_CAPTURED_CHARS, ctx.output_dir.clone());
 
-    // Capture streams concurrently via separate futures
-    let stdout_cap_future = read_stream_to_capture(child.stdout.take().ok_or_else(|| anyhow!("No stdout"))?, MAX_CAPTURED_CHARS, output_dir.clone(), "stdout.spill");
-    let stderr_cap_future = read_stream_to_capture(child.stderr.take().ok_or_else(|| anyhow!("No stderr"))?, MAX_CAPTURED_CHARS, output_dir, "stderr.spill");
-
-    let result = if let Some(td) = timeout_duration {
-        match tokio::time::timeout(td, async {
-            let (sc, ec) = tokio::join!(stdout_cap_future, stderr_cap_future);
-            let code = child.try_wait().ok().flatten().map(|e| e.code().unwrap_or(-1)).unwrap_or(-1);
-            ProcessResult {
-                exit_code: code,
-                timed_out: false,
-                stdout: sc.text(),
-                stderr: ec.text(),
-                stdout_spill: sc.spill_path(),
-                stderr_spill: ec.spill_path(),
-            }
-        }).await {
-            Ok(pr) => pr,
-            Err(_) => {
-                // Timed out — kill process tree
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                ProcessResult {
-                    exit_code: -1,
-                    timed_out: true,
-                    stdout: format!("[TIMEOUT after {:.0}s]", td.as_secs_f64()),
-                    stderr: String::new(),
-                    stdout_spill: None,
-                    stderr_spill: None,
-                }
-            }
+    let finished = {
+        let run = async {
+            tokio::join!(out.read_from(stdout), err.read_from(stderr));
+            child.wait().await
+        };
+        match timeout_duration {
+            Some(limit) => tokio::time::timeout(limit, run).await.ok(),
+            None => Some(run.await),
         }
-    } else {
-        let (sc, ec) = tokio::join!(stdout_cap_future, stderr_cap_future);
-        let code = child.wait().await?.code().unwrap_or(-1);
-        ProcessResult {
-            exit_code: code,
-            timed_out: false,
-            stdout: sc.text(),
-            stderr: ec.text(),
-            stdout_spill: sc.spill_path(),
-            stderr_spill: ec.spill_path(),
+    };
+    let (exit_code, timed_out) = match finished {
+        Some(status) => (status?.code().unwrap_or(-1), false),
+        None => {
+            // Kills the direct child only.
+            let _ = child.kill().await;
+            (-1, true)
         }
     };
 
-    Ok(result)
+    Ok(ProcessResult {
+        exit_code,
+        timed_out,
+        stdout: out.text(),
+        stderr: err.text(),
+        stdout_spill: out.spill_path(),
+        stderr_spill: err.spill_path(),
+    })
 }
 
-/// Read an async stream into a bounded capture with optional spill file.
-async fn read_stream_to_capture<R>(
-    stream: R,
-    max_chars: usize,
-    spill_dir: Option<PathBuf>,
-    spill_name: &'static str,
-) -> StreamCapture
-where
-    R: AsyncRead + Unpin + Send + 'static,
-{
-    let mut cap = StreamCapture::new(max_chars, spill_dir);
-    
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    loop {
-        line.clear();
-        match reader.read_line(&mut line).await {
-            Ok(0) => break,
-            Ok(n) => {
-                if n == 0 { break; }
-                let trimmed = line.trim_end_matches('\n').trim_end_matches('\r');
-                cap.add_line(trimmed, spill_dir.as_deref()).await;
-            }
-            Err(_) => break,
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn overflow_keeps_the_end_and_spills_the_whole() {
+        let dir = std::env::temp_dir().join(format!("stabia-spill-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut capture = StreamCapture::new("t", 5, Some(dir.clone()));
+        capture.read_from("abc\u{e9}\u{e9}\u{e9}".as_bytes()).await;
+        assert!(capture.text().ends_with("\n\u{e9}\u{e9}"));
+        let spilled = std::fs::read_to_string(capture.spill_path().unwrap()).unwrap();
+        assert_eq!(spilled, "abc\u{e9}\u{e9}\u{e9}");
+        let _ = std::fs::remove_dir_all(dir);
     }
-    cap
 }

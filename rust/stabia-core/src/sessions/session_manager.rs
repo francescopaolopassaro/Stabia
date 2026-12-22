@@ -59,6 +59,7 @@ impl SessionManager {
                 role TEXT NOT NULL,
                 content TEXT NOT NULL,
                 tool_call_id TEXT,
+                tool_calls TEXT,
                 timestamp TEXT NOT NULL
             );
 
@@ -70,7 +71,7 @@ impl SessionManager {
 
     /// Create a new session and persist it to SQLite.
     pub fn create_session(&mut self, title: impl Into<String>) -> Result<Session> {
-        let mut session = Session::new(title.into());
+        let session = Session::new(title.into());
         self.save_session(&session)?;
         Ok(session)
     }
@@ -84,13 +85,11 @@ impl SessionManager {
              FROM sessions ORDER BY updated_at DESC"
         )?;
 
-        let rows = stmt.query_map(params!(), |row| {
-            Self::row_to_session(row).map_err(|e| anyhow::anyhow!("{}", e))
-        })?;
+        let rows = stmt.query_map(params!(), Self::row_to_session)?;
 
         let mut sessions = Vec::new();
         for row in rows {
-            sessions.push(row.map_err(|e| anyhow::anyhow!("{}", e))?);
+            sessions.push(row?);
         }
         Ok(sessions)
     }
@@ -139,15 +138,19 @@ impl SessionManager {
 
     /// Append a message to the messages table.
     pub fn add_message(&self, session_id: &str, message: &crate::llm::ChatMessage) -> Result<()> {
+        let tool_calls = (!message.tool_calls.is_empty())
+            .then(|| serde_json::to_string(&message.tool_calls))
+            .transpose()?;
         self.db_conn.execute(
-            "INSERT INTO messages (session_id, role, content, tool_call_id, timestamp)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO messages (session_id, role, content, tool_call_id, timestamp, tool_calls)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 session_id,
                 format!("{}", message.role),
                 &message.content,
                 message.tool_call_id.as_deref(),
                 Utc::now().to_rfc3339(),
+                tool_calls,
             ],
         )?;
         Ok(())
@@ -165,7 +168,7 @@ impl SessionManager {
     /// Restore previous messages from SQLite back into a session object.
     pub fn restore_messages(&self, session_id: &str) -> Result<Vec<crate::llm::ChatMessage>> {
         let mut stmt = self.db_conn.prepare(
-            "SELECT role, content, tool_call_id FROM messages 
+            "SELECT role, content, tool_call_id, tool_calls FROM messages 
              WHERE session_id = ?1 ORDER BY id ASC"
         )?;
 
@@ -183,10 +186,19 @@ impl SessionManager {
                 _ => crate::llm::ChatRole::User,
             };
 
+            let tool_calls: Option<String> = row.get(3)?;
+            let tool_calls = tool_calls
+                .map(|json| serde_json::from_str(&json))
+                .transpose()
+                .map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e))
+                })?
+                .unwrap_or_default();
+
             Ok(crate::llm::ChatMessage {
-                role,
-                content,
                 tool_call_id,
+                tool_calls,
+                ..crate::llm::ChatMessage::new(role, content)
             })
         })? {
             messages.push(row_result?);
@@ -197,22 +209,25 @@ impl SessionManager {
 
     /// Delete a session entirely from persistent storage.
     pub fn delete_session(&self, session_id: &str) -> Result<()> {
-        self.db_conn.execute(
-            "DELETE FROM messages WHERE session_id = ?1; DELETE FROM sessions WHERE id = ?1",
-            params![session_id],
-        )?;
+        let transaction = self.db_conn.unchecked_transaction()?;
+        transaction.execute("DELETE FROM messages WHERE session_id = ?1", params![session_id])?;
+        transaction.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
+        transaction.commit()?;
         Ok(())
     }
 
     /// Convert a database row into a Session object.
     fn row_to_session(row: &Row) -> Result<Session, rusqlite::Error> {
-        use chrono::NaiveDateTime;
-
         let id: String = row.get(0)?;
         let title: String = row.get(1)?;
         let provider_id: Option<String> = row.get(2)?;
         let model_id: Option<String> = row.get(3)?;
-        let perm_policy: PermissionPolicy = unsafe { std::mem::transmute(row.get::<_, i32>(4)?) };
+        let perm_policy = match row.get::<_, i32>(4)? {
+            1 => PermissionPolicy::Build,
+            2 => PermissionPolicy::Plan,
+            3 => PermissionPolicy::Auto,
+            _ => PermissionPolicy::AlwaysAsk,
+        };
         let is_persistent: bool = row.get(5)?;
         let prompt_tokens: u32 = row.get(6)?;
         let completion_tokens: u32 = row.get(7)?;
@@ -221,14 +236,13 @@ impl SessionManager {
         let created_at_raw: String = row.get(10)?;
         let updated_at_raw: String = row.get(11)?;
 
-        let created_at = DateTime::<Utc>::from_naive_utc_and_offset(
-            NaiveDateTime::parse_from_rfc3339(&created_at_raw).unwrap_or_default().naive_utc(),
-            Utc,
-        );
-        let updated_at = DateTime::<Utc>::from_naive_utc_and_offset(
-            NaiveDateTime::parse_from_rfc3339(&updated_at_raw).unwrap_or_default().naive_utc(),
-            Utc,
-        );
+        let parse_time = |raw: &str| {
+            DateTime::parse_from_rfc3339(raw)
+                .map(|d| d.with_timezone(&Utc))
+                .unwrap_or_default()
+        };
+        let created_at = parse_time(&created_at_raw);
+        let updated_at = parse_time(&updated_at_raw);
 
         let state = match state_int {
             0 => SessionState::New,
@@ -255,5 +269,30 @@ impl SessionManager {
             },
             state,
         })
+    }
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+    use crate::llm::{ChatMessage, ToolCall};
+
+    #[test]
+    fn a_session_and_its_tool_calls_survive_a_round_trip() {
+        let path = std::env::temp_dir().join(format!("stabia-{}.db", uuid::Uuid::new_v4()));
+        {
+            let mut manager = SessionManager::new(path.clone()).unwrap();
+            let session = manager.create_session("t").unwrap();
+            let mut call = ChatMessage::assistant("");
+            call.tool_calls.push(ToolCall { id: "a".into(), name: "read".into(), arguments: serde_json::json!({"p": 1}) });
+            manager.add_message(&session.id, &call).unwrap();
+
+            let listed = manager.list_sessions().unwrap();
+            assert_eq!(listed[0].created_at.timestamp(), session.created_at.timestamp());
+            assert_eq!(manager.restore_messages(&session.id).unwrap()[0].tool_calls, call.tool_calls);
+            manager.delete_session(&session.id).unwrap();
+            assert!(manager.get_session(&session.id).unwrap().is_none());
+        }
+        let _ = std::fs::remove_file(path);
     }
 }

@@ -550,6 +550,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "desireeia"
+version = "0.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c022b6302a90d89e2744b1c018e76cdbf726dcd69d1df8ac862a3b2e76e3e5a5"
+dependencies = [
+ "desireeia-native-linux-arm64",
+ "desireeia-native-linux-x64",
+ "desireeia-native-win-x64",
+ "libloading",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "desireeia-native-linux-arm64"
+version = "0.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71b9fd1784a0fb315f8f3b95194b30147d25c67788ffe90cd523a60c90b4edde"
+
+[[package]]
+name = "desireeia-native-linux-x64"
+version = "0.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "211b49deaf54ee337e997b0eaf6ec758dcdf691788f6f443051a78a71a9d1787"
+
+[[package]]
+name = "desireeia-native-win-x64"
+version = "0.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34577d27753f8753a06226de43df609bcade7aa2a08c2ac9d217f809ee3c2b1f"
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1425,6 +1457,16 @@ dependencies = [
  "libz-sys",
  "openssl-sys",
  "pkg-config",
+]
+
+[[package]]
+name = "libloading"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
+dependencies = [
+ "cfg-if",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -2469,10 +2511,12 @@ dependencies = [
  "async-trait",
  "azure_core",
  "azure_identity",
+ "base64 0.22.1",
  "bstr",
  "chrono",
  "clap",
  "colored",
+ "desireeia",
  "directories",
  "dirs",
  "flate2",
@@ -2492,6 +2536,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tokio-tungstenite",
+ "tokio-util",
  "tracing",
  "url",
  "uuid",

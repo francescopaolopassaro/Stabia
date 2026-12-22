@@ -31,7 +31,7 @@ impl CompressionResult {
     pub fn new(compressed_text: String, original_text: &str) -> Self {
         Self {
             compressed_text,
-            original_tokens: 0,     // computed on demand
+            original_tokens: approx_tokens(original_text),
             compressed_tokens: 0,   // computed on demand
             gpt_original_tokens: 0,
             gpt_compressed_tokens: 0,
@@ -53,13 +53,13 @@ impl CompressionResult {
 
     /// Tokens saved (never negative).
     pub fn saved_tokens(&self) -> usize {
-        self.original_tokens()
-            .saturating_sub(self.compressed_tokens())
+        self.original_tokens
+            .saturating_sub(self.compressed_tokens)
     }
 
     /// Percentage of tokens removed, 0–100.
     pub fn efficiency_percentage(&self) -> f64 {
-        let orig = self.original_tokens();
+        let orig = self.original_tokens;
         if orig == 0 {
             return 0.0;
         }
@@ -87,11 +87,8 @@ impl CompressionResult {
         self.error_message.is_some()
     }
 
-    /// Compute original and compressed token counts lazily.
+    /// Count the tokens of the compressed text; the original's are counted at creation.
     pub fn compute_tokens(&mut self) -> &Self {
-        self.original_tokens = approx_tokens(
-            if self.has_error() { &self.compressed_text } else { &self.compressed_text },
-        );
         self.compressed_tokens = approx_tokens(&self.compressed_text);
         self
     }

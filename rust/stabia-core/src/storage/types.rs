@@ -361,7 +361,7 @@ pub struct AppSetting {
 /// Application identifer is `"stabia"` — change it if renaming the product.
 #[derive(Debug, Clone)]
 pub struct FilePaths {
-    pd: directories::ProjectDirs,
+    pub(super) pd: directories::ProjectDirs,
 }
 
 impl FilePaths {

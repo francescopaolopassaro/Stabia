@@ -47,19 +47,17 @@ impl Position {
         self.offset >= self.input.len()
     }
 
-    fn expect(&mut self, expected: &[u8]) -> Result<(), String> {
+    fn expect(&mut self, expected: &[u8]) -> anyhow::Result<()> {
         let len = expected.len();
-        if self.peek_n(len) == Some(expected) {
-            self.advance_by(len);
-            Ok(())
-        } else {
-            let got_bytes = &self.input[self.offset..self.offset.min(self.input.len())];
-            Err(format!(
-                "Expected {:?}, got {:?}",
-                expected,
-                std::str::from_utf8(got_bytes).unwrap_or("<invalid utf8>")
-            ))
+        if self.peek_n(len) != Some(expected) {
+            anyhow::bail!(
+                "Expected '{}' at byte {}",
+                String::from_utf8_lossy(expected),
+                self.offset
+            );
         }
+        self.advance_by(len);
+        Ok(())
     }
 
     fn read_as_while<F: FnMut(u8) -> bool>(&mut self, mut f: F) -> Vec<u8> {
@@ -127,8 +125,7 @@ fn parse_value(pos: &mut Position) -> anyhow::Result<Value> {
     match pos.peek() {
         Some(b'{') => parse_object(pos).map(Value::Object),
         Some(b'[') => parse_array(pos).map(Value::Array),
-        Some(b'"') => parse_string_literal(pos).map(Value::String),
-        Some(b'\'') => parse_single_quoted_string(pos).map(Value::String),
+        Some(quote @ (b'"' | b'\'')) => parse_quoted(pos, quote).map(Value::String),
         _ => parse_primitive(pos),
     }
 }
@@ -147,11 +144,10 @@ fn parse_object(pos: &mut Position) -> anyhow::Result<serde_json::Map<String, Va
             return Ok(map);
         }
 
-        let key = if pos.peek() == Some(b'"') {
-            pos.advance();
-            parse_double_quoted_string(pos)?
+        let key = if let Some(quote @ (b'"' | b'\'')) = pos.peek() {
+            parse_quoted(pos, quote)?
         } else if let Some(ident) = read_identifier(pos) {
-            String::from_utf8(ident).map_err(|e| e.to_string())
+            String::from_utf8(ident)?
         } else {
             anyhow::bail!("Expected string key or identifier at byte {}", pos.offset);
         };
@@ -215,100 +211,47 @@ fn parse_array(pos: &mut Position) -> anyhow::Result<Vec<Value>> {
     }
 }
 
-fn parse_string_literal(pos: &mut Position) -> anyhow::Result<String> {
-    pos.expect(b"\"")?;
-    let s = parse_double_quoted_string(pos)?;
-    pos.expect(b"\"")?;
-    Ok(s)
-}
-
-fn parse_double_quoted_string(pos: &mut Position) -> Result<String, String> {
-    let mut s = String::new();
+/// A string between `quote` characters, both consumed.
+fn parse_quoted(pos: &mut Position, quote: u8) -> anyhow::Result<String> {
+    pos.expect(&[quote])?;
+    let mut bytes = Vec::new();
     loop {
-        let byte = pos.peek().ok_or_else(|| {
-            format!("Unterminated string at byte {}", pos.offset)
-        })?;
-        if byte == b'"' { break; }
-        if byte == b'\\' {
-            pos.advance();
-            let next = pos.peek().ok_or_else(|| {
-                format!("Unterminated escape at byte {}", pos.offset)
-            })?;
-            match next {
-                b'"' => s.push('"'),
-                b'\\' => s.push('\\'),
-                b'/' => s.push('/'),
-                b'n' => s.push('\n'),
-                b'r' => s.push('\r'),
-                b't' => s.push('\t'),
-                b'u' => {
-                    let hex_bytes = pos.read_as_while(u8::is_ascii_hexdigit);
-                    if hex_bytes.len() != 4 {
-                        let bad = String::from_utf8_lossy(&hex_bytes);
-                        return Err(format!(
-                            "Unicode escape must be 4 hex digits, got \\u{}",
-                            bad
-                        ));
-                    }
-                    let hex_str = String::from_utf8(hex_bytes)
-                        .map_err(|_| "Invalid UTF-8 in unicode escape".to_string())?;
-                    let codepoint = u32::from_str_radix(&hex_str, 16)
-                        .map_err(|_| {
-                            format!("Invalid hex in \\u{} at byte {}", hex_str, pos.offset)
-                        })?;
-                    if let Some(ch) = char::from_u32(codepoint) {
-                        s.push(ch);
-                    } else {
-                        return Err(format!(
-                            "Invalid unicode escape \\u{} at byte {}",
-                            hex_str, pos.offset
-                        ));
-                    }
-                }
-                _ => {
-                    s.push(char::from(next));
-                }
-            }
-        } else {
-            s.push(byte as char);
-        }
+        let byte = pos
+            .peek()
+            .ok_or_else(|| anyhow::anyhow!("Unterminated string at byte {}", pos.offset))?;
         pos.advance();
-    }
-    Ok(s)
-}
-
-fn parse_single_quoted_string(pos: &mut Position) -> Result<String, String> {
-    pos.expect(b"'")?;
-    let mut s = String::new();
-    loop {
-        let byte = pos.peek().ok_or_else(|| {
-            format!("Unterminated string at byte {}", pos.offset)
-        })?;
-        if byte == b'\'' {
-            pos.advance();
+        if byte == quote {
             break;
         }
-        if byte == b'\\' {
-            pos.advance();
-            let next = pos.peek().ok_or_else(|| {
-                format!("Unterminated escape at byte {}", pos.offset)
-            })?;
-            match next {
-                b'"' => s.push('"'),
-                b'\\' => s.push('\\'),
-                b'n' => s.push('\n'),
-                b'r' => s.push('\r'),
-                b't' => s.push('\t'),
-                _ => {
-                    s.push(char::from(next));
-                }
-            }
-        } else {
-            s.push(byte as char);
+        if byte != b'\\' {
+            bytes.push(byte);
+            continue;
         }
+        let escaped = pos
+            .peek()
+            .ok_or_else(|| anyhow::anyhow!("Unterminated escape at byte {}", pos.offset))?;
         pos.advance();
+        match escaped {
+            b'n' => bytes.push(b'\n'),
+            b'r' => bytes.push(b'\r'),
+            b't' => bytes.push(b'\t'),
+            b'u' => {
+                let ch = pos
+                    .peek_n(4)
+                    .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+                    .and_then(|hex| std::str::from_utf8(hex).ok())
+                    .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                    .and_then(char::from_u32)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("Invalid unicode escape at byte {}", pos.offset)
+                    })?;
+                pos.advance_by(4);
+                bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+            }
+            other => bytes.push(other),
+        }
     }
-    Ok(s)
+    Ok(String::from_utf8(bytes)?)
 }
 
 fn read_identifier(pos: &mut Position) -> Option<Vec<u8>> {
@@ -386,17 +329,11 @@ fn try_parse_number(pos: &mut Position) -> Option<Vec<u8>> {
         pos.advance();
     }
 
-    let int_start = pos.offset;
-    let int_bytes = pos.read_as_while(u8::is_ascii_digit);
+    let int_bytes = pos.read_as_while(|b| b.is_ascii_digit());
 
     if pos.peek() == Some(b'.') {
         pos.advance();
-        let frac_start = pos.offset;
-        let frac_bytes = pos.read_as_while(u8::is_ascii_digit);
-
-        if !int_bytes.is_empty() && !frac_bytes.is_empty() {
-            return Some(pos.input[start..pos.offset].to_vec());
-        }
+        pos.read_as_while(|b| b.is_ascii_digit());
     }
 
     if let Some(b'e') | Some(b'E') = pos.peek() {
@@ -405,7 +342,7 @@ fn try_parse_number(pos: &mut Position) -> Option<Vec<u8>> {
             pos.advance();
         }
         let exp_start = pos.offset;
-        pos.read_as_while(u8::is_ascii_digit);
+        pos.read_as_while(|b| b.is_ascii_digit());
         if pos.offset == exp_start {
             pos.offset = start;
             return None;
@@ -513,6 +450,8 @@ global_negative_keywords: ["invoice", "order"]
 
     #[test]
     fn test_parse_tilde_as_null() {
+        let text = parse_pkl(r#"{"città": "perché", 'k': 1.5e-3}"#).unwrap();
+        assert_eq!(text, json!({"città": "perché", "k": 0.0015}));
         let input = r#"{x: ~}"#;
         let result = parse_pkl(input).expect("Parse tilde null");
         assert!(result["x"].is_null());

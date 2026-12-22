@@ -2,6 +2,8 @@
 // via CommentStripper, then optionally skeletonizes code (collapses method bodies)
 // and removes extra blank lines. Port of CavemanCodeCompressor.
 
+use std::sync::LazyLock;
+
 use super::comment_stripper::{CommentStripper, Dialect};
 use super::compression_result::{CompressionResult, approx_tokens};
 
@@ -59,7 +61,11 @@ impl CodeCompressionResult {
 
 /// Language detection database mapping file extensions to dialects.
 fn language_table() -> &'static [CodeInfo] {
-    &[
+    &LANGUAGE_TABLE
+}
+
+static LANGUAGE_TABLE: LazyLock<Vec<CodeInfo>> = LazyLock::new(|| {
+    vec![
         CodeInfo {
             language: "C#".into(),
             dialect: Dialect::CStyle,
@@ -83,7 +89,7 @@ fn language_table() -> &'static [CodeInfo] {
         CodeInfo {
             language: "C/C++".into(),
             dialect: Dialect::CStyle,
-            extensions: vec!["c", "cpp", "h", "hpp", "cc", "cxx", "hh", "hpp", "cs"].into_iter().collect(),
+            extensions: vec!["c", "cpp", "h", "hpp", "cc", "cxx", "hh"].into_iter().collect(),
         },
         CodeInfo {
             language: "Go".into(),
@@ -116,7 +122,7 @@ fn language_table() -> &'static [CodeInfo] {
             extensions: vec!["sh", "bash", "zsh", "ps1", "bat", "cmd"],
         },
     ]
-}
+});
 
 fn detect_language_from_path(path: &str) -> Option<&'static CodeInfo> {
     let ext = path.rsplit('.').next()?;
@@ -330,7 +336,7 @@ impl CodeCompressor {
                     if depth >= 0 {
                         // Write signature hint instead of body
                         out.push_str(" /* ... */ ");
-                        i = depth + 1;
+                        i = (depth as usize) + 1;
                         continue;
                     }
                 }
@@ -404,7 +410,7 @@ impl CodeCompressor {
                 if let Some(def_line) = pending_def.take() {
                     out_lines.push(format!("{}: ...", def_line));
                 }
-                pending_def = Some(format!("{}", trimmed.trim_end(':')));
+                pending_def = Some(format!("{}", trimmed.trim_end_matches(':')));
                 block_indent = Some(indent);
                 skip_block = true;
                 continue;

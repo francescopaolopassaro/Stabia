@@ -9,7 +9,7 @@ use super::super::llm::{ChatMessage, UsageStats};
 use super::super::permissions::PermissionPolicy;
 
 /// State of a session lifecycle.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Copy)]
 pub enum SessionState {
     /// Initial state before first turn.
     New,
