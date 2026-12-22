@@ -171,16 +171,6 @@ pub struct RunSpec {
     pub timeout: Option<Duration>,
 }
 
-/// Execute a shell command with full process management.
-pub async fn run_command(spec: &RunSpec, ctx: &ExecContext) -> anyhow::Result<ProcessResult> {
-    execute_shell(
-        &spec.program,
-        &spec.arguments,
-        spec,
-        ctx,
-    ).await
-}
-
 /// Execute a shell command with proper async task joining and timeout support.
 pub async fn execute_shell(
     program: &str,

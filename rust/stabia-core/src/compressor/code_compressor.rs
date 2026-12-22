@@ -5,7 +5,7 @@
 use std::sync::LazyLock;
 
 use super::comment_stripper::{CommentStripper, Dialect};
-use super::compression_result::{CompressionResult, approx_tokens};
+use super::compression_result::CompressionResult;
 
 /// How aggressively to compress code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,10 +195,8 @@ impl CodeCompressor {
     ) -> CompressionResult {
         let chunks: Vec<String> = Self::split_into_code_chunks(content);
         let mut compressed_parts = Vec::with_capacity(chunks.len());
-        let mut total_original_bytes = 0usize;
 
         for chunk in chunks {
-            total_original_bytes += chunk.len();
             let (compressed, _) = Self::compress(&chunk, level, None);
             compressed_parts.push(compressed);
         }
@@ -217,12 +215,11 @@ impl CodeCompressor {
     ///   - FILE_PATH: prefix
     fn split_into_code_chunks(text: &str) -> Vec<String> {
         let mut chunks = Vec::new();
-        let mut current_filename = String::from("unknown.txt");
 
         // State machine tokenizer
         enum Mode {
             Text,
-            CodeBlock { lang: String, fence_len: usize },
+            CodeBlock,
         }
 
         let mut mode = Mode::Text;
@@ -233,21 +230,12 @@ impl CodeCompressor {
             match &mut mode {
                 Mode::Text => {
                     if line.trim_start().starts_with("```") {
-                        let lang_and_file: Vec<&str> = line[3..].trim().split_whitespace().collect();
-                        let lang = lang_and_file.first().cloned().unwrap_or("");
-                        let file_hint = lang_and_file.get(1).cloned();
-                        mode = Mode::CodeBlock {
-                            lang: lang.to_string(),
-                            fence_len: lang_and_file.first().map_or(3, |l| l.len()),
-                        };
-                        if let Some(f) = file_hint {
-                            current_filename = f.to_string();
-                        }
+                        mode = Mode::CodeBlock;
                         buf.clear();
                         continue;
                     }
                 }
-                Mode::CodeBlock { .. } => {
+                Mode::CodeBlock => {
                     if line.trim_start().starts_with("```") {
                         // End of code block
                         let trimmed = buf.trim_end();
@@ -266,7 +254,7 @@ impl CodeCompressor {
         }
 
         // Flush any remaining buffer
-        if !buf.trim().is_empty() && matches!(mode, Mode::CodeBlock { .. }) {
+        if !buf.trim().is_empty() && matches!(mode, Mode::CodeBlock) {
             chunks.push(buf.trim_end().to_string());
         }
 
@@ -301,14 +289,12 @@ impl CodeCompressor {
         let n = chars.len();
         let mut out = String::with_capacity(n);
         let mut i = 0;
-        let mut in_string = false;
 
         while i < n {
             let c = chars[i];
 
             // Track strings
-            if !in_string && (c == '"' || c == '\'') {
-                in_string = true;
+            if c == '"' || c == '\'' {
                 out.push(c);
                 i += 1;
                 while i < n {
@@ -321,12 +307,11 @@ impl CodeCompressor {
                     i += 1;
                     if ch == c { break; }
                 }
-                in_string = false;
                 continue;
             }
 
             // Opening brace — potential method start
-            if c == '{' && !in_string {
+            if c == '{' {
                 // Look back to see if this looks like a method opening
                 // (e.g., preceded by ), possibly with access modifiers)
                 let before = out.trim_end();
@@ -358,12 +343,10 @@ impl CodeCompressor {
         }
         let mut depth = 0isize;
         let mut i = start;
-        let mut in_string = false;
 
         while i < chars.len() {
             let c = chars[i];
-            if !in_string && (c == '"' || c == '\'') {
-                in_string = true;
+            if c == '"' || c == '\'' {
                 i += 1;
                 while i < chars.len() {
                     let ch = chars[i];
@@ -374,18 +357,15 @@ impl CodeCompressor {
                     i += 1;
                     if ch == c { break; }
                 }
-                in_string = false;
                 continue;
             }
 
-            if !in_string {
-                if c == '{' {
-                    depth += 1;
-                } else if c == '}' {
-                    depth -= 1;
-                    if depth == 0 {
-                        return i as isize;
-                    }
+            if c == '{' {
+                depth += 1;
+            } else if c == '}' {
+                depth -= 1;
+                if depth == 0 {
+                    return i as isize;
                 }
             }
             i += 1;

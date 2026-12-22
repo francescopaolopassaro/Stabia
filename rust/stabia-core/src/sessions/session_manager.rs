@@ -4,18 +4,14 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension, Connection, Row};
-use serde::{Deserialize, Serialize};
 
 use super::session::{Session, SessionState};
 use crate::permissions::EditMode;
-use crate::config::ConfigStore;
 
 /// Manages the lifecycle and persistence of all sessions in this process.
 pub struct SessionManager {
     /// SQLite connection for session persistence (cross-platform, bundled driver).
     db_conn: Connection,
-    /// Shared configuration store.
-    config_store: ConfigStore,
 }
 
 impl SessionManager {
@@ -30,7 +26,6 @@ impl SessionManager {
 
         Ok(Self {
             db_conn: conn,
-            config_store: ConfigStore::new(),
         })
     }
 

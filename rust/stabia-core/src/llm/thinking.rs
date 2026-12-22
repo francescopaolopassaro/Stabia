@@ -11,18 +11,23 @@ fn host(base_url: &str) -> String {
 }
 
 /// The levels a configured model can be set to, lowest first; an error says why there is none.
-pub fn levels(config: &ProviderConfig) -> Result<&'static [&'static str], &'static str> {
-    match config.kind {
-        ProviderKind::Anthropic => Ok(&["off", "low", "medium", "high", "xhigh", "max"]),
-        ProviderKind::FreeRouter => Err("the Free Router changes model as it goes"),
-        ProviderKind::Desireeia => Err("the local engine does not take a level yet"),
-        _ => match host(&config.base_url).as_str() {
-            "api.openai.com" => Ok(&["minimal", "low", "medium", "high"]),
-            "openrouter.ai" => Ok(&["off", "low", "medium", "high"]),
-            // llama.cpp, vLLM and most gateways only know whether to think.
-            _ => Ok(&["off", "on"]),
-        },
+pub fn levels(config: &ProviderConfig) -> Result<Vec<&'static str>, &'static str> {
+    // What the endpoint said of this model wins over what its kind usually takes.
+    if let Some(said) = super::probe::known(config).and_then(|facts| facts.levels) {
+        return if said.is_empty() { Err("this model offers none") } else { Ok(said) };
     }
+    let usual: &'static [&'static str] = match config.kind {
+        ProviderKind::Anthropic => &["off", "low", "medium", "high", "xhigh", "max"],
+        ProviderKind::FreeRouter => return Err("the Free Router changes model as it goes"),
+        ProviderKind::Desireeia => &["off", "low", "medium", "high"],
+        _ => match host(&config.base_url).as_str() {
+            "api.openai.com" => &["minimal", "low", "medium", "high"],
+            "openrouter.ai" => &["off", "low", "medium", "high"],
+            // llama.cpp, vLLM and most gateways only know whether to think.
+            _ => &["off", "on"],
+        },
+    };
+    Ok(usual.to_vec())
 }
 
 /// Makes `config` ask for `level`. `None` sends nothing: the model's own way.
@@ -35,6 +40,16 @@ pub fn apply(config: &mut ProviderConfig, level: Option<&str>) -> Result<(), Str
         return Err(format!("'{level}' is not offered here. Levels: {}, default.", offered.join(", ")));
     }
     let fields = match config.kind {
+        // Tokens the local engine may spend thinking.
+        ProviderKind::Desireeia => {
+            let budget = match level {
+                "off" => 0,
+                "low" => 1024,
+                "medium" => 4096,
+                _ => 16384,
+            };
+            json!({"reasoning_budget": budget})
+        }
         ProviderKind::Anthropic if level == "off" => json!({"thinking": {"type": "disabled"}}),
         ProviderKind::Anthropic => {
             json!({"thinking": {"type": "adaptive", "display": "summarized"}, "output_config": {"effort": level}})

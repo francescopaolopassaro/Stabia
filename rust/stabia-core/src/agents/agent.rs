@@ -217,6 +217,13 @@ pub struct Agent {
     max_turns: usize,
     usage: UsageStats,
     context_window: Option<u64>,
+    /// Asked at the first turn what the endpoint says about the model.
+    probe: Option<crate::llm::catalog::ProviderConfig>,
+    /// The window was set by hand: what the endpoint says does not replace it.
+    window_set: bool,
+    price: Option<(f64, f64)>,
+    /// A model that may refuse actions in auto mode.
+    reviewer: Option<Arc<dyn LlmProvider>>,
     /// Size of the last request.
     last_input: u64,
     host: Option<Arc<dyn Host>>,
@@ -380,6 +387,10 @@ impl Agent {
             activated: Default::default(),
             usage: UsageStats::default(),
             context_window: None,
+            probe: None,
+            window_set: false,
+            price: None,
+            reviewer: None,
             last_input: 0,
             host: None,
             hooks: Hooks::default(),
@@ -589,6 +600,18 @@ impl Agent {
     }
 
     /// Compact by itself before the conversation no longer fits.
+    /// Asks the endpoint about the model at the first turn; `STABIA_CONTEXT_WINDOW` still wins.
+    pub fn with_probe(mut self, config: Option<crate::llm::catalog::ProviderConfig>) -> Self {
+        self.probe = config;
+        self.window_set = std::env::var_os("STABIA_CONTEXT_WINDOW").is_some();
+        self
+    }
+
+    pub fn with_reviewer(mut self, reviewer: Option<Arc<dyn LlmProvider>>) -> Self {
+        self.reviewer = reviewer;
+        self
+    }
+
     pub fn with_context_window(mut self, tokens: u64) -> Self {
         self.context_window = Some(tokens).filter(|t| *t > 0);
         self
@@ -984,6 +1007,13 @@ impl Agent {
             found.into_iter().for_each(|tool| self.tools.register(tool));
             problems.into_iter().for_each(|p| self.sink.event(AgentEvent::Notice(p)));
         }
+        if let Some(config) = self.probe.take() {
+            let facts = crate::llm::probe::probe(&config).await;
+            if let Some(window) = facts.window.filter(|_| !self.window_set) {
+                self.context_window = Some(window);
+            }
+            self.price = facts.price;
+        }
         if self.delegates {
             self.checkpoints.begin_turn();
         }
@@ -1211,11 +1241,16 @@ impl Agent {
     }
 
     fn record_usage(&mut self, usage: &LlmUsage) {
-        self.usage.add(usage);
+        // An estimate from the listed price, when the provider does not bill in the reply.
+        let mut usage = usage.clone();
+        if usage.cost.is_none() {
+            usage.cost = self.price.map(|(input, output)| (usage.input_tokens as f64 * input + usage.output_tokens as f64 * output) / 1e6);
+        }
+        self.usage.add(&usage);
         if usage.input_tokens > 0 {
             self.last_input = usage.input_tokens;
         }
-        self.sink.event(AgentEvent::Usage(usage.clone()));
+        self.sink.event(AgentEvent::Usage(usage));
     }
 
     async fn stream_turn(
@@ -1414,6 +1449,19 @@ impl Agent {
             requests.retain(|r| r.kind != crate::permissions::PermissionKind::Shell);
         }
         let watched = contained.then(|| crate::tools::sandbox::watched(self.policy.root()));
+        if let Some(reviewer) = self.reviewer.as_ref().filter(|_| self.policy.edits() == EditMode::Auto) {
+            for request in requests.iter().filter(|r| super::review::reviewed(r.kind)) {
+                match super::review::judge(reviewer.as_ref(), request, &CancellationToken::new()).await {
+                    super::review::Verdict::Allow => {}
+                    super::review::Verdict::Deny(why) => {
+                        return (false, format!("refused by the reviewer model: {why}. Do not try to get around it."));
+                    }
+                    super::review::Verdict::Doubt(why) => {
+                        self.sink.event(AgentEvent::Notice(format!("reviewer unsure, going on (auto mode): {why}")));
+                    }
+                }
+            }
+        }
         for request in &requests {
             if let PermissionOutcome::Denied(reason) = self.gate.check(&self.policy, request).await {
                 return (false, reason);
@@ -1566,7 +1614,7 @@ impl Agent {
                 let kind = self.types.iter().find(|t| t.name == colleague.kind).or_else(|| self.types.first()).ok_or("no agent type")?;
                 let jobs = jobs.cloned().ok_or("there are no background workers here")?;
                 let description: String = task.chars().take(40).collect();
-                let (id, name) = self.start_background(jobs, kind, &colleague.name, &description, prompt);
+                let (id, name) = self.start_background(jobs, kind, &colleague.name, &description, prompt, &colleague.folders);
                 self.sink.event(AgentEvent::Errand { job: id, colleague: colleague.name.clone(), task });
                 Ok(format!("{name} is on it (#{id}): its answer will arrive as a message"))
             }
@@ -1608,7 +1656,7 @@ impl Agent {
         let prompt = text("prompt");
         match self.jobs.clone().filter(|_| arguments["background"].as_bool() == Some(true)) {
             Some(jobs) => {
-                let (id, name) = self.start_background(jobs, kind, &text("name"), &text("description"), prompt);
+                let (id, name) = self.start_background(jobs, kind, &text("name"), &text("description"), prompt, &[]);
                 (true, format!("{name} started in the background as #{id}: its answer will arrive as a message"))
             }
             None => {
@@ -1624,7 +1672,7 @@ impl Agent {
     /// Starts a job of the given type that runs beside the conversation.
     pub fn background(&self, kind: &str, name: &str, description: &str, prompt: String) -> Option<usize> {
         let kind = self.types.iter().find(|t| t.name == kind)?;
-        Some(self.start_background(self.jobs.clone()?, kind, name, description, prompt).0)
+        Some(self.start_background(self.jobs.clone()?, kind, name, description, prompt, &[]).0)
     }
 
     fn send_message(&self, args: &Value) -> Result<String, String> {
@@ -1678,7 +1726,7 @@ impl Agent {
             }
             for (name, kind, prompt) in wanted {
                 let description: String = prompt.chars().take(60).collect();
-                let (id, name) = self.start_background(jobs.clone(), kind, &name, &description, prompt);
+                let (id, name) = self.start_background(jobs.clone(), kind, &name, &description, prompt, &[]);
                 said.push_str(&format!("\n{name} ({}) started as #{id}", kind.name));
             }
         }
@@ -1692,10 +1740,14 @@ impl Agent {
         name: &str,
         description: &str,
         prompt: String,
+        reads: &[String],
     ) -> (usize, String) {
         let mail = Inbox::default();
         let (id, name, cancel) = jobs.start(&kind.name, name, description, Arc::clone(&mail));
         let mut child = self.child(kind, Arc::new(Followed(Arc::clone(&self.sink), jobs.clone(), id)));
+        if !reads.is_empty() {
+            child.policy = Arc::new(self.policy.also_reading(reads));
+        }
         child.inbox = mail;
         child.name = name.clone();
         child.lead = Arc::clone(&self.inbox);
@@ -1757,6 +1809,9 @@ impl Agent {
         child.decisions = self.decisions.clone();
         child.cognition = self.cognition.clone();
         child.squeezer = self.squeezer.clone();
+        child.reviewer = self.reviewer.clone();
+        child.context_window = self.context_window;
+        child.price = self.price;
         child
     }
 

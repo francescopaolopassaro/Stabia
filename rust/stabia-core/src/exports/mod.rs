@@ -12,9 +12,6 @@ use crate::llm::{ChatMessage, ChatRole};
 use crate::storage::{AppPaths, SessionFolder};
 
 const HISTORY_KIND_MESSAGE: &str = "message";
-const HISTORY_KIND_NOTE: &str = "note";
-const HISTORY_KIND_CLEARED: &str = "cleared";
-const HISTORY_KIND_COMPACTED: &str = "compacted";
 const HISTORY_KIND_CONTINUES: &str = "continues";
 const SUMMARY_MARKER: &str = "<summary>\n\n";
 
@@ -779,7 +776,6 @@ pub fn render(source: &ExportSource, options: &ExportOptions) -> ExportResult {
     let mut w = InnerWriter {
         md: String::new(),
         children: HashSet::new(),
-        found_children: HashSet::new(),
         messages: 0usize,
         speaker: None,
         in_quote: false,
@@ -804,7 +800,6 @@ pub struct Stretch {
 struct InnerWriter<'a> {
     md: String,
     children: HashSet<String>,
-    found_children: HashSet<String>,
     messages: usize,
     speaker: Option<String>,
     in_quote: bool,

@@ -101,25 +101,6 @@ impl Position {
         }
         self.input[start..self.offset].to_vec()
     }
-
-    /// Return a reference-backed view for contexts where the caller knows the
-    /// data will not be accessed after the position advances.  Only safe to use
-    /// immediately — do NOT store the returned slice across further reads.
-    #[inline]
-    fn read_while_ref<F: FnMut(u8) -> bool>(&mut self, mut f: F) -> &'static [u8] {
-        let start = self.offset;
-        while let Some(byte) = self.input.get(self.offset) {
-            if !f(*byte) { break; }
-            self.offset += 1;
-        }
-        // SAFETY: `start..self.offset` is within `self.input`, which lives at
-        // least as long as `&mut self`.  We return a `'static` reference via
-        // transmute so that the wider API (e.g. `expect` accepting `[u8]`) can
-        // consume it.  The reference must not escape the scope that also holds
-        // `&mut Position`.
-        let slice = &self.input[start..self.offset];
-        unsafe { std::mem::transmute::<&[u8], &'static [u8]>(slice) }
-    }
 }
 
 fn skip_comments_and_whitespace(pos: &mut Position) {

@@ -202,8 +202,53 @@ fn json_call(body: &str) -> Option<(String, Value)> {
     if !body.starts_with('{') {
         return None;
     }
-    let value = first_json(body).or_else(|| first_json(&close_brackets(body)))?;
+    let value = first_json(body)
+        .or_else(|| first_json(&close_brackets(body)))
+        .or_else(|| first_json(&close_brackets(&tidy(body))))?;
     call_of(&value)
+}
+
+/// The usual slips of a small model: a Windows path with single backslashes, a quote left behind
+/// a number, a comma before a closer.
+fn tidy(body: &str) -> String {
+    let patterns = (
+        regex::Regex::new(r#"\\\\|\\["/bfnrt]|\\u[0-9a-fA-F]{4}|\\"#),
+        regex::Regex::new(r#"(:\s*(?:-?\d+(?:\.\d+)?|true|false|null))"(\s*[,}\]])"#),
+        regex::Regex::new(r",(\s*[}\]])"),
+    );
+    let (Ok(backslash), Ok(quote), Ok(comma)) = patterns else {
+        return body.to_string();
+    };
+    let body = backslash.replace_all(body, |found: &regex::Captures| {
+        if &found[0] == "\\" { "\\\\".to_string() } else { found[0].to_string() }
+    });
+    let body = quote.replace_all(&body, "$1$2");
+    comma.replace_all(&body, "$1").into_owned()
+}
+
+/// Where a run of twelve or more numbered words with one stem (Trash2, Trash3, Trash4…) begins in
+/// the last stretch of a reply: a small model that started counting will not stop by itself.
+pub(crate) fn runaway_start(text: &str) -> Option<usize> {
+    let mut from = text.len().saturating_sub(1500);
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    let numbered = regex::Regex::new(r"([A-Za-z_]{3,})\d{1,4}").ok()?;
+    let (mut start, mut count, mut end, mut stem) = (0, 0, 0, "");
+    for found in numbered.captures_iter(&text[from..]) {
+        let (all, word) = (found.get(0)?, found.get(1)?.as_str());
+        let near = count > 0 && all.start() - end <= 2 && word == stem;
+        if near {
+            count += 1;
+        } else {
+            (start, count, stem) = (from + all.start(), 1, word);
+        }
+        end = all.end();
+        if count >= 12 {
+            return Some(start);
+        }
+    }
+    None
 }
 
 /// Appends the closers a model forgot. Text cut inside a string stays unreadable on purpose.
@@ -309,6 +354,16 @@ mod tests {
             }
         }
         (text, thinking, calls)
+    }
+
+    #[test]
+    fn slips_are_repaired_and_counting_is_noticed() {
+        let calls = parse_tool_calls(r#"<tool_call>{"name":"read","arguments":{"path":"C:\sorgenti\x","offset":5",}}</tool_call>"#);
+        assert_eq!(calls[0].arguments["path"], "C:\\sorgenti\\x");
+        assert_eq!(calls[0].arguments["offset"], 5);
+        let counting: String = (1..20).map(|n| format!("Trash{n}|")).collect();
+        assert_eq!(runaway_start(&format!("ok {counting}")), Some(3));
+        assert_eq!(runaway_start("step1, step2 and then x86 utf8 sha256"), None);
     }
 
     #[test]

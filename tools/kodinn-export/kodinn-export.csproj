@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Reads Kodinn CLI's settings with Kodinn's own code: no key of Kodinn's encryption is in this repository. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <!-- The folder that holds Kodinn.Cli and Kodinn.FreeRouter. -->
+    <KodinnRoot Condition="'$(KodinnRoot)' == ''">$(MSBuildThisFileDirectory)..\..\..\Kodinn</KodinnRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(KodinnRoot)\Kodinn.Cli\KodinnCli.Core\KodinnCli.Core.csproj" />
+    <ProjectReference Include="$(KodinnRoot)\Kodinn.FreeRouter\Kodinn.FreeRouter.csproj" />
+  </ItemGroup>
+</Project>

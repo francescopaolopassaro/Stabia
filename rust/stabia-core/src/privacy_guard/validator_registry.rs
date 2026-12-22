@@ -23,7 +23,7 @@ fn mod97(digits: &[u8]) -> i32 {
     rem
 }
 
-pub mod V {
+pub mod validators {
     use super::mod97;
 
     /// Remove whitespace/dot/hyphen separators.
@@ -688,22 +688,13 @@ impl ValidatorRegistry {
             .get(name)
             .cloned()
     }
-
-    /// Insert a validator internally (called during init / restore_defaults).
-    fn add(name: &str, validator: ValidatorFn) {
-        Self::instance()
-            .validators
-            .write()
-            .unwrap()
-            .insert(name.to_uppercase(), validator);
-    }
 }
 
 fn restore_defaults(map: &mut HashMap<String, ValidatorFn>) {
-    use crate::privacy_guard::validator_registry::V;
+    use crate::privacy_guard::validator_registry::validators;
     macro_rules! add {
         ($name:expr, $func:ident) => {
-            map.insert($name.to_uppercase(), std::sync::Arc::new(V::$func));
+            map.insert($name.to_uppercase(), std::sync::Arc::new(validators::$func));
         };
     }
 

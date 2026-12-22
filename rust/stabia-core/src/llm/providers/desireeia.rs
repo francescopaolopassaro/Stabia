@@ -11,13 +11,18 @@ use desireeia::{CancelHandle, GenerateOptions, LocalModel};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use super::tool_text::{tool_prompt, Piece, ReplySplitter};
+use super::tool_text::{runaway_start, tool_prompt, Piece, ReplySplitter};
+
+/// Characters of reasoning after which a reply with no conclusion is stopped.
+const THINK_LIMIT: usize = 8000;
 use crate::llm::models::*;
 use crate::llm::traits::{LlmProvider, LlmStream, ProviderError};
 
 type Event = Result<LlmStreamChunk, ProviderError>;
 
 struct Job {
+    /// Tokens the model may spend thinking; `None` leaves it to the model.
+    reasoning_budget: Option<i32>,
     turns: Vec<(&'static str, String)>,
     tool_names: Vec<String>,
     cancel: CancellationToken,
@@ -34,6 +39,7 @@ pub struct DesireeIaProvider {
     model: String,
     path: PathBuf,
     max_tokens: Option<usize>,
+    reasoning_budget: Option<i32>,
     worker: Mutex<Option<std_mpsc::Sender<Job>>>,
 }
 
@@ -54,8 +60,15 @@ impl DesireeIaProvider {
             path: models_dir.as_ref().join(&model),
             model,
             max_tokens,
+            reasoning_budget: None,
             worker: Mutex::new(None),
         }
+    }
+
+    /// As set with `/think`.
+    pub fn with_reasoning_budget(mut self, tokens: Option<i32>) -> Self {
+        self.reasoning_budget = tokens;
+        self
     }
 
     fn submit(&self, mut job: Job) -> Result<(), ProviderError> {
@@ -163,6 +176,12 @@ fn run(model: &mut LocalModel, max_tokens: usize, job: Job) {
                 tracing::debug!("tool constraint not set: {e}");
             }
         }
+        if let Some(budget) = job.reasoning_budget {
+            // Best effort: an older engine ignores the request.
+            if let Err(e) = model.set_reasoning_budget(budget, "<think>", "</think>") {
+                tracing::debug!("reasoning budget not set: {e}");
+            }
+        }
         Ok((prompt, ids))
     })();
     let (prompt, ids) = match prepared {
@@ -182,6 +201,8 @@ fn run(model: &mut LocalModel, max_tokens: usize, job: Job) {
     };
     let mut splitter = ReplySplitter::new(prompt.trim_end().ends_with("<think>"), !job.tool_names.is_empty());
     let mut raw = String::new();
+    let mut thought = 0usize;
+    let mut stopped = None;
     let emit = |piece: Piece| {
         let chunk = match piece {
             Piece::Text(t) => LlmStreamChunk::TextDelta(t),
@@ -191,20 +212,41 @@ fn run(model: &mut LocalModel, max_tokens: usize, job: Job) {
     };
     let result = model.stream(&ids, &options, |piece| {
         raw.push_str(piece);
-        !job.cancel.is_cancelled() && splitter.push(piece).into_iter().all(&emit)
+        if runaway_start(&raw).is_some() {
+            stopped = Some("[generation stopped: the reply was counting instead of answering]");
+            return false;
+        }
+        let pieces = splitter.push(piece);
+        for piece in &pieces {
+            match piece {
+                Piece::Thinking(t) => thought += t.len(),
+                Piece::Text(_) => thought = 0,
+            }
+        }
+        if thought > THINK_LIMIT {
+            stopped = Some("[generation stopped: the reasoning ran too long without a conclusion]");
+            return false;
+        }
+        !job.cancel.is_cancelled() && pieces.into_iter().all(&emit)
     });
     if job.cancel.is_cancelled() {
         let _ = job.events.send(Err(ProviderError::Cancelled));
         return;
     }
+    // Stopping it on purpose may be reported by the engine as an error.
     if let Err(e) = result {
-        let _ = job.events.send(Err(engine_error(e)));
-        return;
+        if stopped.is_none() {
+            let _ = job.events.send(Err(engine_error(e)));
+            return;
+        }
     }
 
     let (rest, calls) = splitter.finish();
     if !rest.into_iter().all(&emit) {
         return;
+    }
+    if let Some(marker) = stopped {
+        let _ = job.events.send(Ok(LlmStreamChunk::TextDelta(format!("\n{marker}"))));
     }
     let output_tokens = model.tokenize(&raw, false).map_or(0, |t| t.len());
     let stop_reason = if !calls.is_empty() {
@@ -305,6 +347,7 @@ impl LlmProvider for DesireeIaProvider {
             turns: conversation(messages, tools),
             tool_names: tools.iter().map(|t| t.name.clone()).collect(),
             cancel: cancel.clone(),
+            reasoning_budget: self.reasoning_budget,
             ready,
             events: events.clone(),
             _done: done,

@@ -229,7 +229,7 @@ impl LlmProvider for Shielded {
         let mut held = (String::new(), String::new());
         let restored = stream.flat_map(move |chunk| {
             let mut out = Vec::new();
-            let mut text = |held: &mut String, piece: String| {
+            let text = |held: &mut String, piece: String| {
                 held.push_str(&piece);
                 let keep = unfinished(held);
                 let rest = held.split_off(held.len() - keep);

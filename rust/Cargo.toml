@@ -20,7 +20,6 @@ repository = "https://github.com/francescopaolopassaro/Stabia"
 [workspace.dependencies]
 # --- Runtime & async ---
 tokio = { version = "1", features = ["full"] }
-tokio-stream = "0.1"
 tokio-util = "0.7"
 desireeia = "0.4.9"
 sha2 = "0.10"
@@ -35,11 +34,9 @@ serde_json = "1"
 # --- Terminal UI (cross-platform) ---
 ratatui = "0.29"
 crossterm = { version = "0.28", features = ["event-stream"] }
-backtrace = "0.3"
 
 # --- Storage & Git (cross-platform) ---
 rusqlite = { version = "0.32", features = ["bundled"] }
-git2 = "0.20"
 
 # --- Network & HTTP ---
 reqwest = { version = "0.12", features = ["json", "stream", "socks"] }
@@ -49,11 +46,9 @@ uuid = { version = "1", features = ["v4", "serde"] }
 
 # --- CLI & UX ---
 clap = { version = "4", features = ["derive", "env"] }
-colored = "3"
 
 # --- Logging & tracing ---
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 # --- Utility ---
 anyhow = "1"
@@ -62,14 +57,12 @@ chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
 once_cell = "1"
 directories = "6"
-path-absolutize = "3"
 walkdir = "2"
 bstr = "1"
 globset = "0.4"
 
 # --- Compression ---
 flate2 = "1"
-lz4 = "1"
 
 # --- Clipboard (cross-platform) ---
 arboard = "3"
@@ -77,8 +70,6 @@ arboard = "3"
 # --- Config / directories ---
 dirs = "6"
 
-# --- Cryptography & hashing ---
-lazy_static = "1"
 
 # --- Azure auth (optional, gated behind feature) ---
 azure_core = { version = "0.21" }

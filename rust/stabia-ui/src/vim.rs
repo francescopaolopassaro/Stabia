@@ -39,6 +39,19 @@ fn word(text: &str, cursor: usize) -> usize {
     text.len()
 }
 
+/// The last character of the word the cursor is in, or of the next one.
+fn word_end(text: &str, cursor: usize) -> usize {
+    let (mut last, mut seen) = (cursor, false);
+    for (i, c) in text[cursor..].char_indices().skip(1) {
+        if !c.is_whitespace() {
+            (last, seen) = (cursor + i, true);
+        } else if seen {
+            break;
+        }
+    }
+    last
+}
+
 fn word_back(text: &str, cursor: usize) -> usize {
     let before = text[..cursor].trim_end();
     before.rfind(char::is_whitespace).map_or(0, |i| next(before, i))
@@ -69,6 +82,9 @@ impl Vim {
                     text.replace_range(start..through, "");
                     *cursor = start.min(text.len());
                 }
+                '$' => {
+                    text.replace_range(*cursor..end, "");
+                }
                 'w' => {
                     let to = word(text, *cursor);
                     text.replace_range(*cursor..to, "");
@@ -81,6 +97,21 @@ impl Vim {
             'h' => *cursor = previous(text, *cursor).max(start),
             'l' => *cursor = next(text, *cursor).min(end),
             '0' => *cursor = start,
+            '^' => *cursor = start + text[start..end].len() - text[start..end].trim_start().len(),
+            'e' => *cursor = word_end(text, *cursor),
+            'X' if *cursor > start => {
+                *cursor = previous(text, *cursor);
+                text.remove(*cursor);
+            }
+            'C' => {
+                text.replace_range(*cursor..end, "");
+                self.normal = false;
+            }
+            'S' => {
+                text.replace_range(start..end, "");
+                *cursor = start;
+                self.normal = false;
+            }
             '$' => *cursor = end,
             'w' => *cursor = word(text, *cursor),
             'b' => *cursor = word_back(text, *cursor),
@@ -121,7 +152,7 @@ mod tests {
     fn a_line_is_edited_in_normal_mode() {
         let mut vim = Vim { on: true, ..Default::default() };
         let (mut text, mut cursor) = ("one two".to_string(), 7);
-        let mut press = |vim: &mut Vim, code, text: &mut String, cursor: &mut usize| {
+        let press = |vim: &mut Vim, code, text: &mut String, cursor: &mut usize| {
             vim.key(KeyEvent::new(code, KeyModifiers::NONE), text, cursor)
         };
         assert!(press(&mut vim, KeyCode::Esc, &mut text, &mut cursor) && vim.normal);
@@ -129,6 +160,19 @@ mod tests {
             press(&mut vim, KeyCode::Char(c), &mut text, &mut cursor);
         }
         assert_eq!((text.as_str(), cursor, vim.normal), ("two", 3, false));
+        let normal = |text: &str, cursor: usize, keys: &str| {
+            let (mut text, mut cursor) = (text.to_string(), cursor);
+            let mut vim = Vim { on: true, normal: true, ..Default::default() };
+            for c in keys.chars() {
+                press(&mut vim, KeyCode::Char(c), &mut text, &mut cursor);
+            }
+            (text, cursor, vim.normal)
+        };
+        assert_eq!(normal("  ab cd", 0, "^e"), ("  ab cd".into(), 3, true));
+        assert_eq!(normal("ab cd", 3, "X"), ("abcd".into(), 2, true));
+        assert_eq!(normal("ab cd", 2, "d$"), ("ab".into(), 2, true));
+        assert_eq!(normal("ab cd", 2, "C"), ("ab".into(), 2, false));
+        assert_eq!(normal("ab cd", 2, "S"), (String::new(), 0, false));
         // Typing is the usual editing again.
         assert!(!press(&mut vim, KeyCode::Char('x'), &mut text, &mut cursor));
     }

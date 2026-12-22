@@ -69,6 +69,9 @@ pub const MENU: &[(&str, &str)] = &[
     ("/theme", "default, light or mono"),
     ("/vim", "vim keys on the prompt line"),
     ("/plugins", "install and remove plugins"),
+    ("/plan", "read only until a plan is accepted"),
+    ("/build", "writes in this folder without asking"),
+    ("/ultraplan", "a deep plan: most thinking, sub-agents, read only"),
     ("/reload-plugins", "plugins again, in a new tab"),
     ("/allow", "allow in advance"),
     ("/open", "open a file or folder"),
@@ -78,6 +81,7 @@ pub const MENU: &[(&str, &str)] = &[
     ("/env", "environment variables, secrets hidden"),
     ("/output-style", "how answers are written"),
     ("/statusline", "what the bottom line shows"),
+    ("/reviewer", "a model that can refuse actions in auto mode"),
     ("/autocompact", "when to summarise by itself"),
     ("/magicdocs", "living documents"),
     ("/workflows", "your saved workflows"),
@@ -116,6 +120,7 @@ pub const MENU: &[(&str, &str)] = &[
 pub const HELP: &str = "\
 Commands
   /freerouter               connect a free provider (wizard)
+  /freerouter panel         the connected keys, changed in place
   /freerouter status | test [TEXT] | on | off | update | strategy smart|balanced|fast | remove N
   /model [PROVIDER [MODEL]] show or switch who answers
   /mode [always-ask | accept-edits | plan | auto]
@@ -242,6 +247,18 @@ pub(crate) fn run(app: &mut App, line: &str) {
             };
             app.info(format!("{}: {now}.", app.policy.root().display()));
         }
+        "/plan" => {
+            app.set_mode(EditMode::Plan);
+            app.info("Plan mode: read only until the plan is accepted.");
+        }
+        "/build" => {
+            app.set_mode(EditMode::AcceptEdits);
+            app.info("Build mode: writes inside this folder go ahead without asking.");
+        }
+        "/ultraplan" => ultraplan(app, line[command.len()..].trim()),
+        "/fork" => run(app, &format!("/branch{}", &line[command.len()..])),
+        "/plugin" => run(app, &format!("/plugins{}", &line[command.len()..])),
+        "/caveman" => run(app, &format!("/squeeze{}", &line[command.len()..])),
         "/model" => model(app, &rest),
         "/wasp" => app.replay_intro(),
         "/dock" => match Tab::ALL.into_iter().find(|t| t.name().eq_ignore_ascii_case(&first)) {
@@ -404,9 +421,45 @@ fn squeeze(app: &mut App, rest: &[&str]) {
     }
 }
 
-fn export(app: &mut App, file: &str) {
+/// A plan at the deepest thinking level, the investigation fanned out, nothing changed.
+fn ultraplan(app: &mut App, goal: &str) {
+    if goal.is_empty() {
+        return app.info("/ultraplan WHAT you want built or changed");
+    }
+    app.set_mode(EditMode::Plan);
+    let deepest = crate::app::model_config(&app.provider_id, Some(&app.model), None, &app.settings)
+        .ok()
+        .and_then(|c| stabia_core::llm::thinking::levels(&c).ok().and_then(|l| l.last().copied()));
+    if let (Some(level), true) = (deepest, app.cancel.is_none()) {
+        let (id, model) = (app.provider_id.clone(), app.model.clone());
+        if let Err(e) = app.switch_model(&id, Some(&model), Some(level)) {
+            app.error(e);
+        }
+    }
+    let prompt = format!(
+        "ULTRAPLAN. Goal: {goal}\n\n1. Split the investigation into independent questions and give each to a sub-agent \
+         (explore type) in parallel. 2. Read the code paths that matter yourself. 3. Consider at least two approaches and \
+         pick one, saying why. 4. Write the final plan: numbered steps, every file to touch, tests to add, risks, and how \
+         to verify end to end."
+    );
+    app.ask_agent(prompt, format!("/ultraplan {goal}"));
+}
+
+/// `/export [FILE]`, or `/export last [N]` for the last turns only.
+fn export(app: &mut App, arguments: &str) {
+    let mut words = arguments.split_whitespace();
+    let (turns, file) = match words.next() {
+        Some("last") => match words.next().map(str::parse::<usize>) {
+            None => (Some(1), ""),
+            Some(Ok(n)) if n > 0 => (Some(n), ""),
+            _ => return app.error("/export last [N]"),
+        },
+        _ => (None, arguments),
+    };
+    let asked: Vec<usize> = app.entries.iter().enumerate().filter(|(_, e)| matches!(e, Entry::User(_))).map(|(i, _)| i).collect();
+    let from = turns.map_or(0, |n| asked.get(asked.len().saturating_sub(n)).copied().unwrap_or(0));
     let mut text = format!("# {}\n\n{} · {}\n", if app.title.is_empty() { "Stabia" } else { &app.title }, app.provider_name, app.model);
-    for entry in &app.entries {
+    for entry in app.entries.iter().skip(from) {
         match entry {
             Entry::User(t) => text.push_str(&format!("\n## You\n\n{t}\n")),
             Entry::Assistant(t) => text.push_str(&format!("\n## Stabia\n\n{t}\n")),
@@ -482,6 +535,7 @@ fn model(app: &mut App, rest: &[&str]) {
 fn free_router(app: &mut App, arguments: &str) {
     let (verb, rest) = arguments.split_once(' ').unwrap_or((arguments, ""));
     match verb.to_lowercase().as_str() {
+        "panel" => app.router_panel = Some(Default::default()),
         "" | "wizard" | "setup" => list_providers(app),
         "add" if rest.trim().is_empty() => list_providers(app),
         "add" => choose(app, rest.trim()),

@@ -156,13 +156,11 @@ pub fn create_provider(config: ProviderConfig) -> Result<Box<dyn LlmProvider>, P
             let dir = config.models_dir.unwrap_or_else(|| {
                 dirs::home_dir().unwrap_or_default().join(".stabia").join("models")
             });
-            Box::new(DesireeIaProvider::new(
-                config.id,
-                config.name,
-                config.model,
-                dir,
-                config.max_tokens.map(|m| m as usize),
-            ))
+            let budget = config.extra_body.get("reasoning_budget").and_then(serde_json::Value::as_i64);
+            Box::new(
+                DesireeIaProvider::new(config.id, config.name, config.model, dir, config.max_tokens.map(|m| m as usize))
+                    .with_reasoning_budget(budget.map(|b| b as i32)),
+            )
         }
         FreeRouter => {
             let dir = config.free_router_dir.unwrap_or_else(crate::free_router::FreeRouter::default_dir);

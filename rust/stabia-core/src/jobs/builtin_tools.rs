@@ -19,7 +19,6 @@ use crate::permissions::paths::real_path;
 use anyhow::anyhow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -30,8 +29,8 @@ use tokio::process::Command;
 use tokio::time::timeout;
 use walkdir::WalkDir;
 
-use super::exec_context::{ExecContext, ProgressMessage};
-use super::process_runner::{execute_shell, merge_env, MAX_CAPTURED_CHARS, ProcessResult, RunSpec};
+use super::exec_context::ExecContext;
+use super::process_runner::{execute_shell, merge_env, RunSpec};
 use super::tool_registry::RunResult;
 use crate::jobs::tool::ExecutedJob;
 use super::tool_registry::Tool;
@@ -40,9 +39,6 @@ use super::tool_registry::Tool;
 
 /// Maximum response body size for HTTP requests (8 MiB).
 const HTTP_MAX_BODY_SIZE: u64 = 8 * 1024 * 1024;
-
-/// Default max output characters for shell commands before eliding.
-const SHELL_MAX_OUTPUT_CHARS: usize = 8192;
 
 /// Default max lines for grep results.
 const GREP_MAX_LINES: usize = 200;
@@ -97,16 +93,6 @@ async fn ensure_parent(path: &Path) -> anyhow::Result<()> {
         fs::create_dir_all(parent).await?;
     }
     Ok(())
-}
-
-/// Limit output length to avoid exceeding LLM context windows.
-fn limit_output(text: &str, limit: usize) -> String {
-    if text.len() <= limit {
-        text.to_string()
-    } else {
-        format!("[... truncated {} bytes, total {}] ... {}", 
-            text.len() - limit, text.len(), &text[text.ceil_char_boundary(text.len() - limit)..])
-    }
 }
 
 /// Safely resolve a relative path against working directory with permission check.
@@ -573,7 +559,7 @@ impl Tool for ShellExecute {
         
         // The whole line goes to the shell, exactly as it was approved.
         let (shell, flags, _) = shell_program();
-        let program = shell.display().to_string();
+        let _program = shell.display().to_string();
         let mut extra_args: Vec<String> = flags.iter().map(|f| f.to_string()).collect();
         extra_args.push(command_str.to_string());
 
@@ -722,7 +708,7 @@ impl Tool for HttpGet {
         })
     }
 
-    async fn execute(&self, args: &Value, ctx: &ExecContext) -> anyhow::Result<RunResult> {
+    async fn execute(&self, args: &Value, _ctx: &ExecContext) -> anyhow::Result<RunResult> {
         let url = arg_str(args, "url")
             .ok_or_else(|| anyhow!("Missing required 'url' argument"))?;
 
@@ -849,7 +835,7 @@ impl Tool for HttpPost {
         })
     }
 
-    async fn execute(&self, args: &Value, ctx: &ExecContext) -> anyhow::Result<RunResult> {
+    async fn execute(&self, args: &Value, _ctx: &ExecContext) -> anyhow::Result<RunResult> {
         let url = arg_str(args, "url")
             .ok_or_else(|| anyhow!("Missing required 'url' argument"))?;
 
@@ -1414,7 +1400,7 @@ impl Tool for DirList {
                     continue;
                 }
 
-                let ext = entry.path().extension()
+                let _ext = entry.path().extension()
                     .and_then(|e| e.to_str())
                     .unwrap_or("-")
                     .trim_start_matches('.');
@@ -1636,7 +1622,7 @@ impl Tool for DirTree {
 fn collect_tree(
     dir: &Path,
     prefix: &str,
-    is_last: bool,
+    _is_last: bool,
     lines: &mut Vec<String>,
     depth: usize,
     max_depth: usize,

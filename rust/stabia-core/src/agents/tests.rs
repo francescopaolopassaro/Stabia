@@ -535,3 +535,17 @@ async fn a_small_window_shows_less_used_tools_by_name_until_asked() {
     assert!(parameters(1, "sleep").unwrap().contains("seconds"), "{:?} {}", tool_results(&run), offered.len());
     assert!(parameters(0, "file_read").unwrap().contains("file"));
 }
+
+#[tokio::test]
+async fn in_auto_mode_a_reviewer_can_refuse_and_never_asks() {
+    let write = |content: &str| calls(&[("file_write", json!({"file": "a.txt", "content": content}))]);
+    let mut run = run(PermissionChoice::Deny, vec![write("bad"), write("good"), says("done")]);
+    run.agent.policy().set_edits(EditMode::Auto);
+    let reviewer = Arc::new(MockProvider::new(vec![says("DENY"), says("DENY: not asked for"), says("ALLOW")]));
+    run.agent = run.agent.with_reviewer(Some(reviewer));
+    send(&mut run).await;
+    let results = tool_results(&run);
+    assert!(results[0].contains("refused by the reviewer model: not asked for"), "{results:?}");
+    assert_eq!(std::fs::read_to_string(run.work.join("a.txt")).unwrap(), "good");
+    assert!(run.asked.lock().unwrap().is_empty());
+}

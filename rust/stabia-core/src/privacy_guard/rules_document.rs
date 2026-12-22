@@ -120,7 +120,7 @@ fn deserialize_string_opt_or_none<'de, D>(deserializer: D) -> Result<Option<Vec<
 where
     D: serde::Deserializer<'de>,
 {
-    use serde::de::Error as SerdeError;
+    
     let v = Value::deserialize(deserializer)?;
     match v {
         Value::Null => Ok(None),

@@ -542,7 +542,9 @@ mod tests {
     #[tokio::test]
     async fn only_a_limited_provider_waits_for_its_window() {
         let (provider, guard) = guarded(0, false, quick(0));
-        guard.tpm.change(|c| drop(c.providers.insert("flaky".into(), Limit { enabled: true, calls: 1, tokens: 0 }))).unwrap();
+        guard.tpm.change(|c| {
+            c.providers.insert("flaky".into(), Limit { enabled: true, calls: 1, tokens: 0 });
+        }).unwrap();
         provider.chat(&[], &[], CancellationToken::new()).await.unwrap();
         let cancel = CancellationToken::new();
         let mut stream = provider.chat_stream(&[], &[], cancel.clone()).await.unwrap();

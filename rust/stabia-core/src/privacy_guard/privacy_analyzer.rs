@@ -632,7 +632,7 @@ impl PrivacyAnalyzer {
             // Clean separators and validate.
             let cleaned = candidate.replace(" ", "").replace(".", "").replace("-", "");
             if cleaned.len() == expected_len {
-                if V::validate_iban(candidate) {
+                if validators::validate_iban(candidate) {
                     return Some(pos + expected_len);
                 }
             }

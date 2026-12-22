@@ -16,7 +16,7 @@ use futures::StreamExt;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use stabia_core::agents::extensions::{find_skills, Hooks, Host, SkillTool};
+use stabia_core::agents::extensions::{find_skills, Host, SkillTool};
 use stabia_core::agents::background::Jobs;
 use stabia_core::agents::checkpoints::Checkpoints;
 use stabia_core::agents::memory::Memory;
@@ -548,6 +548,9 @@ pub(crate) struct App {
     pub shell_requested: bool,
     /// A file shown over the conversation; Esc closes it.
     pub viewer: Option<crate::parity::Viewer>,
+    /// The Free Router's keys, over everything; Esc closes it.
+    pub router_panel: Option<crate::router_panel::RouterPanel>,
+    pub status_command: crate::status::StatusCommand,
     /// A wizard or `/freerouter` task is running.
     pub working: bool,
     pub started: Instant,
@@ -762,6 +765,11 @@ impl App {
             prompt,
         )
         .with_context_window(window)
+        .with_reviewer(self.settings.reviewer.as_ref().and_then(|name| {
+            let provider = provider_for(name, None, None, &self.router, &self.settings).ok()?;
+            Some(Arc::from(self.wrapped(name, provider)))
+        }))
+        .with_probe(model_config(provider_id, Some(&model), None, &self.settings).ok())
         .with_host(Arc::new(Asker(id, self.tx.clone())))
         .with_hooks(hooks.unwrap_or_default())
         .with_squeezer(Arc::clone(&self.squeezer))
@@ -825,7 +833,7 @@ impl App {
     }
 
     /// Privacy inside, rate limit and watchdog outside.
-    fn wrapped(&self, id: &str, provider: Arc<dyn LlmProvider>) -> Arc<dyn LlmProvider> {
+    pub(crate) fn wrapped(&self, id: &str, provider: Arc<dyn LlmProvider>) -> Arc<dyn LlmProvider> {
         let local = model_config(id, Some(provider.model_id()), None, &self.settings)
             .is_ok_and(|c| matches!(c.kind, ProviderKind::Ollama | ProviderKind::Desireeia));
         let shielded = Arc::new(Shielded::new(provider, Arc::clone(&self.shield)));
@@ -1642,6 +1650,19 @@ impl App {
                 _ => {}
             }
         }
+        if let Some(panel) = self.router_panel.as_mut() {
+            use crate::router_panel::Outcome;
+            match panel.key(key.code, &self.router) {
+                Outcome::Stay => {}
+                Outcome::Close => self.router_panel = None,
+                Outcome::Run(command) => {
+                    self.router_panel = None;
+                    crate::commands::run(self, command);
+                }
+                Outcome::Failed(why) => self.error(why),
+            }
+            return;
+        }
         if let Some(viewer) = self.viewer.as_mut() {
             let last = viewer.lines.len().saturating_sub(1);
             match key.code {
@@ -1758,6 +1779,8 @@ impl App {
             remote: None,
             shell_requested: false,
             viewer: None,
+            router_panel: None,
+            status_command: Default::default(),
             working: false,
             started: Instant::now(),
             intro: None,
@@ -1863,6 +1886,10 @@ pub async fn run(options: Options) -> anyhow::Result<()> {
         crate::dock::refresh(&mut app);
         app.hear_peers();
         app.run_due();
+        if let Some(command) = app.settings.status_line.as_deref().and_then(|s| s.strip_prefix('!')).map(str::to_string) {
+            let (folder, model) = (app.root.clone(), app.model.clone());
+            app.status_command.refresh(&command, &folder, &model);
+        }
         if let Err(e) = terminal.draw(|frame| view::draw(frame, &mut app)) {
             break Err(e.into());
         }

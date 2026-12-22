@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Write, BufWriter};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
@@ -168,29 +168,9 @@ fn count_lines(path: &Path) -> Result<usize> {
 }
 
 fn try_compress_to_gzip(src_path: &Path, dst_path: &Path) -> Result<()> {
-    #[cfg(feature = "gzip")]
-    {
-        let src = File::open(src_path)?;
-        let dst = File::create(dst_path)?;
-        let encoder = flate2::write::GzEncoder::new(
-            dst,
-            flate2::Compression::default(),
-        );
-        let mut writer = BufWriter::new(encoder);
-        let reader = BufReader::new(src);
-        for line_result in reader.lines() {
-            let line = line_result?;
-            writeln!(writer, "{}", line)?;
-        }
-        writer.flush()?;
-        drop(writer);
-        Ok(())
-    }
-
-    #[cfg(not(feature = "gzip"))]
-    {
-        Err(anyhow::anyhow!(
-            "Gzip compression not available — flate2 feature not enabled"
-        ))
-    }
+    let mut source = BufReader::new(File::open(src_path)?);
+    let mut encoder = flate2::write::GzEncoder::new(BufWriter::new(File::create(dst_path)?), flate2::Compression::default());
+    std::io::copy(&mut source, &mut encoder)?;
+    encoder.finish()?.flush()?;
+    Ok(())
 }

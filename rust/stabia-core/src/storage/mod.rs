@@ -6,12 +6,8 @@ pub mod storage_ops;
 pub mod log_manager;
 
 // Stub modules — full implementations follow parity gates
-#[path = "usage_history_stub.rs"]
-pub mod usage_history;
 #[path = "history_recorder_stub.rs"]
 pub mod history_recorder;
-#[path = "transcript_recorder_stub.rs"]
-pub mod transcript_recorder;
 
 // Re-exports from types
 pub use types::{

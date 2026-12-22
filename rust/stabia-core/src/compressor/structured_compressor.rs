@@ -1,7 +1,7 @@
 // StructuredCompressor — Type-detection routing to JSON, XML, HTML, Markdown,
 // SQL minifiers. Also handles general whitespace tidying. Port of CavemanStructuredCompressor.
 
-use super::compression_result::{CompressionResult, approx_tokens};
+use super::compression_result::CompressionResult;
 
 /// Detected content type for structured minification routes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

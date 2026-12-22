@@ -170,6 +170,8 @@ enum Command {
     Provider(ProviderCommand),
     /// Install the latest released version
     Update,
+    /// Take providers and Free Router keys from Kodinn CLI (piped from tools/kodinn-export)
+    ImportKodinn,
     /// Be driven by another program: JSON lines on standard input and output
     Serve,
     /// Send a prompt or command to the open interface (after /remote on there)
@@ -248,6 +250,10 @@ async fn main() -> anyhow::Result<()> {
     match args.command {
         Some(Command::Provider(command)) => {
             println!("{}", provider(command).await.map_err(anyhow::Error::msg)?);
+            return Ok(());
+        }
+        Some(Command::ImportKodinn) => {
+            println!("{}", stabia_ui::import_kodinn().map_err(anyhow::Error::msg)?);
             return Ok(());
         }
         Some(Command::Update) => {

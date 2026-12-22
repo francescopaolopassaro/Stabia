@@ -122,6 +122,12 @@ pub(crate) fn build(job: &Headless, gate: Arc<PermissionGate>, sink: Arc<dyn Age
     let mut agent = Agent::new(provider, tools, policy, gate, sink, overrides::prompt(system_prompt(&root, trusted)))
         .with_max_turns(job.max_turns)
         .with_context_window(window_for(&chosen, &router))
+        .with_reviewer(saved.reviewer.as_ref().and_then(|name| {
+            let provider = provider_for(name, None, None, &router, &saved).ok()?;
+            let masked = Arc::new(Shielded::new(Arc::from(provider), Arc::clone(&shield)));
+            Some(Arc::new(Guarded::new(masked, Arc::clone(&guard), false)) as Arc<dyn LlmProvider>)
+        }))
+        .with_probe(model_config(&chosen, job.model.as_deref(), job.base_url.as_deref(), &saved).ok())
         .with_hooks(crate::parity::hooks_for(&home, &root, trusted).0?)
         .with_memory(stabia_core::agents::memory::Memory::new(&home, &root))
         .with_browser(BrowserTool::default())

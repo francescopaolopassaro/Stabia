@@ -342,6 +342,32 @@ impl FreeRouter {
         Ok(key)
     }
 
+    /// A key that already worked elsewhere: sealed and kept without trying it. `false` when it
+    /// was already here.
+    pub fn import_key(
+        &self,
+        provider: &str,
+        api_key: &str,
+        settings: BTreeMap<String, String>,
+        label: &str,
+        enabled: bool,
+        models: Vec<String>,
+    ) -> Result<bool, String> {
+        if provider.is_empty() || api_key.is_empty() {
+            return Ok(false);
+        }
+        if self.keys().iter().any(|k| k.provider == provider && k.label == label) {
+            return Ok(false);
+        }
+        let mut key = StoredKey::new(provider, api_key.to_string());
+        key.settings = settings;
+        key.label = label.to_string();
+        key.enabled = enabled;
+        key.models = models;
+        self.store.save_key(&key).map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
     fn key(&self, id: &str) -> Result<StoredKey, String> {
         self.keys().into_iter().find(|k| k.id == id).ok_or_else(|| "unknown key".to_string())
     }

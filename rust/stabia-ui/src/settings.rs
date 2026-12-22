@@ -40,6 +40,9 @@ pub struct Settings {
     /// Vim keys on the prompt line.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vim: Option<bool>,
+    /// The saved provider or preset that reviews actions in auto mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
     pub providers: BTreeMap<String, Provider>,
 }
 

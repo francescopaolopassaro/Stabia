@@ -55,7 +55,8 @@ pub struct PermissionPolicy {
     root: PathBuf,
     boundary: PathBuf,
     rules: Arc<PermissionRulesStore>,
-    edits: RwLock<EditMode>,
+    /// Shared with the policies derived from this one: changing the mode reaches them.
+    edits: Arc<RwLock<EditMode>>,
     trust_override: bool,
     /// False when the shell's syntax is not the one analysed here.
     posix_shell: bool,
@@ -70,7 +71,7 @@ impl PermissionPolicy {
             boundary: real_path(Path::new("."), &std::path::absolute(&root).unwrap_or(root.clone())),
             root,
             rules,
-            edits: RwLock::new(edits),
+            edits: Arc::new(RwLock::new(edits)),
             trust_override: false,
             posix_shell: true,
             read_folders: Vec::new(),
@@ -116,6 +117,27 @@ impl PermissionPolicy {
             .map(|f| real_path(Path::new("."), &f))
             .collect();
         self
+    }
+
+    /// The same policy, also reading the trusted folders among `folders` without asking.
+    pub fn also_reading(&self, folders: &[String]) -> Self {
+        let mut read_folders = self.read_folders.clone();
+        read_folders.extend(
+            folders
+                .iter()
+                .map(Path::new)
+                .filter(|f| f.is_dir() && self.rules.trust(f) == TrustState::Trusted)
+                .map(|f| real_path(Path::new("."), f)),
+        );
+        Self {
+            root: self.root.clone(),
+            boundary: self.boundary.clone(),
+            rules: Arc::clone(&self.rules),
+            edits: Arc::clone(&self.edits),
+            trust_override: self.trust_override,
+            posix_shell: self.posix_shell,
+            read_folders,
+        }
     }
 
     pub fn can_be_trusted(&self) -> bool {

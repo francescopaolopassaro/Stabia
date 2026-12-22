@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The context window, the price and the thinking levels are read from the endpoint; the cost is estimated when the
+  provider does not say it.
+- DesireeIA: a reply that only counts or only thinks is stopped, broken JSON calls are repaired, `/think` sets the
+  reasoning budget, the window comes from the model file.
+- `/reviewer PROVIDER`: a second model that can refuse actions in auto mode, without ever asking.
+- Colleagues read the trusted folders they have worked in without asking.
+- `/freerouter panel`, `/statusline !COMMAND`, more vim keys, colleagues in `/stats`.
+- `stabia import-kodinn`: providers and Free Router keys from Kodinn CLI.
+- Tests on Windows, Linux and macOS in CI.
+- Rotated logs are really compressed. No compiler warnings, seven unused dependencies and two placeholder modules removed.
 - Images: name one with `@shot.png`, or `Alt+V` to paste it from the clipboard.
 - Tools: `build`, `test`, `git`, `revert`, `colleague`, `sandbox` (project copies, `/sandbox list|open|diff|apply|close`),
   `tool_search` on small context windows, MCP resources.

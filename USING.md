@@ -88,6 +88,24 @@ tab in it, `/sandbox diff NAME` lists what changed, `/sandbox apply NAME [--remo
 Say `firefox` to the browser tool, or set `STABIA_FIREFOX` to its path. Without a Chrome-family browser, Firefox is
 used by itself.
 
+## Coming from Kodinn CLI
+
+With the Kodinn sources next to this folder and .NET 10:
+
+```text
+dotnet run --project tools/kodinn-export | stabia import-kodinn
+```
+
+It takes the providers, the default one, the reviewer and the Free Router keys; what Stabia already has is left as it
+is. The keys cross a pipe and are sealed on arrival: they are never written in clear or shown. In Windows PowerShell
+run the line in `cmd`. `--project` takes `-p:KodinnRoot=FOLDER` when Kodinn is elsewhere.
+
+## Auto mode with a reviewer
+
+`/reviewer PROVIDER` names a model that looks at each command, write and request in auto mode and can refuse it. It
+never asks you: when it is unsure or does not answer, the action goes on and a notice says so. It is a second opinion,
+not a security boundary.
+
 ## Keys
 
 The panels (tokens, tasks, swarm, privacy, models…) are the buttons under the header: click one to open it over

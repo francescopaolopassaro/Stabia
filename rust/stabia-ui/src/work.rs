@@ -81,7 +81,14 @@ pub(crate) fn stats(app: &mut App, rest: &[&str]) {
             app.jobs.list().iter().for_each(|j| *kinds.entry(j.kind.clone()).or_default() += 1);
             let mine: Vec<String> = kinds.iter().map(|(k, n)| format!("{k} ×{n}")).collect();
             let agents = if mine.is_empty() { String::new() } else { format!("\nBackground agents in this tab: {}", mine.join(", ")) };
-            app.info(format!("{}{agents}", usage::report(&file, Some(7))));
+            let all = stabia_core::agents::colleagues::Colleagues::new(&settings::home());
+            let kept: Vec<String> = all
+                .list()
+                .iter()
+                .map(|c| format!("{} ({}): {} rounds, {} distilled", c.name, c.kind, c.rounds, c.distilled))
+                .collect();
+            let colleagues = if kept.is_empty() { String::new() } else { format!("\nColleagues: {}", kept.join(" · ")) };
+            app.info(format!("{}{agents}{colleagues}", usage::report(&file, Some(7))));
         }
         ["clear"] => app.info("This deletes all usage history: /stats clear yes"),
         ["clear", "yes"] => match std::fs::remove_file(&file) {

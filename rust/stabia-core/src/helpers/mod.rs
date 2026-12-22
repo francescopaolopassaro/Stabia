@@ -6,7 +6,7 @@
 ///
 /// Returns the original string unchanged when it is empty or contains only
 /// non-special characters.
-pub fn Escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     if text.is_empty() {
         return text.to_owned();
     }
@@ -29,11 +29,11 @@ pub fn Escape(text: &str) -> String {
 
 /// Escapes pipe delimiters so a value can be placed safely inside a table cell.
 ///
-/// Equivalent to calling [`Escape`] first, then replacing every literal `|`
+/// Equivalent to calling [`escape`] first, then replacing every literal `|`
 /// with `\|`.  Pipes are ordinary punctuation in prose but act as column
 /// separators in CommonMark tables, hence the separate contract.
-pub fn EscapeCell(text: &str) -> String {
-    let escaped = Escape(text);
+pub fn escape_cell(text: &str) -> String {
+    let escaped = escape(text);
     if !escaped.contains("|") {
         return escaped;
     }
@@ -60,7 +60,7 @@ pub fn EscapeCell(text: &str) -> String {
 /// delimiters and content do not visually merge.
 ///
 /// Empty input returns `` "``" ``.
-pub fn CodeSpan(text: &str) -> String {
+pub fn code_span(text: &str) -> String {
     if text.is_empty() {
         return "``".to_owned();
     }
@@ -80,7 +80,7 @@ pub fn CodeSpan(text: &str) -> String {
 /// Uses triple-backtick fences by default.  If the body itself contains
 /// backticks, the fence length is raised to `longest_backtick_run + 1`
 /// (minimum 3) so the renderer can still locate the closing fence.
-pub fn Fence(body: &str, language: &str) -> String {
+pub fn fence(body: &str, language: &str) -> String {
     let len_ticks = max_consecutive_ticks(body);
     let num_ticks = std::cmp::max(3, len_ticks + 1);
     let ticks: String = "`".repeat(num_ticks);
@@ -117,39 +117,39 @@ mod tests {
 
     #[test]
     fn escape_nothing() {
-        assert_eq!(Escape(""), "");
-        assert_eq!(Escape("hello"), "hello");
+        assert_eq!(escape(""), "");
+        assert_eq!(escape("hello"), "hello");
     }
 
     #[test]
     fn escape_chars() {
-        assert_eq!(Escape(r"\*_[]"), r"\\\*\_\[\]");
+        assert_eq!(escape(r"\*_[]"), r"\\\*\_\[\]");
     }
 
     #[test]
     fn escape_cell_escapes_pipe() {
-        assert_eq!(EscapeCell("a|b"), "a\\|b");
+        assert_eq!(escape_cell("a|b"), "a\\|b");
     }
 
     #[test]
     fn code_span_simple() {
-        assert_eq!(CodeSpan("foo"), "`foo`");
+        assert_eq!(code_span("foo"), "`foo`");
     }
 
     #[test]
     fn code_span_longer_ticks() {
-        assert_eq!(CodeSpan("```"), "```` ``` ````");
+        assert_eq!(code_span("```"), "```` ``` ````");
     }
 
     #[test]
     fn code_span_empty() {
-        assert_eq!(CodeSpan(""), "``");
+        assert_eq!(code_span(""), "``");
     }
 
     #[test]
     fn fence_simple() {
         assert_eq!(
-            Fence("code", "rust"),
+            fence("code", "rust"),
             "```rust\ncode\n```"
         );
     }
@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn fence_with_ticks_in_body() {
         let body = "let x = 1;\n```\ncode";
-        let res = Fence(body, "bash");
+        let res = fence(body, "bash");
         assert!(res.starts_with("````"));
         assert!(res.ends_with("````"));
     }

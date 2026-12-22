@@ -2,7 +2,7 @@
 // (CLAUDE.md, TODO, README, etc.) into a single compressed markdown summary.
 // Port of CavemanContextCompressor.
 
-use super::compression_result::{CompressionResult, approx_tokens};
+use super::compression_result::CompressionResult;
 
 /// Configured file patterns for context aggregation.
 #[derive(Debug, Clone)]
@@ -53,34 +53,6 @@ impl Default for ContextFilePatterns {
             ],
         }
     }
-}
-
-/// A single file's contribution to the context summary.
-#[derive(Debug, Clone)]
-pub struct FileContextEntry {
-    /// Relative or absolute path of the file.
-    pub file_path: String,
-    /// Brief description of what this file contains.
-    pub description: String,
-    /// Key topics / keywords found in the file.
-    pub key_topics: Vec<String>,
-    /// Whether this file is a priority/instructional source.
-    pub is_instructional: bool,
-    /// Optional token estimate.
-    pub estimated_tokens: usize,
-}
-
-/// Complete context compilation result.
-#[derive(Debug, Clone)]
-pub struct ContextCompilation {
-    /// Summary text suitable for prompt injection.
-    pub summary_text: String,
-    /// Number of files analyzed.
-    pub files_analyzed: usize,
-    /// Total tokens across all files.
-    pub total_tokens: usize,
-    /// Individual file entries.
-    pub file_entries: Vec<FileContextEntry>,
 }
 
 /// Regex-based keyword/topic extractor.
@@ -214,10 +186,10 @@ impl ContextCompressor {
 
             // Extract topics and description
             let key_topics = extract_key_topics(content);
-            let description = describe_file(path, content);
+            let _description = describe_file(path, content);
 
             // Compute rough token count
-            let est_tokens = content.len() / 4; // ~4 bytes/token average
+            let _est_tokens = content.len() / 4; // ~4 bytes/token average
             
 
             // Build a compact representation for this file
@@ -372,11 +344,11 @@ impl ContextCompressor {
             let relevant_lines = Self::filter_relevant_lines(content, focus_areas);
             let relevant_text = relevant_lines.join("\n");
 
-            let is_instructional = config.instruction_files.iter().any(|pat| {
+            let _is_instructional = config.instruction_files.iter().any(|pat| {
                 path.contains(pat) || path.rsplit('/').next() == Some(pat.as_str())
             });
 
-            let key_topics = extract_key_topics(&relevant_text);
+            let _key_topics = extract_key_topics(&relevant_text);
 
 
             filtered_parts.push(format!(

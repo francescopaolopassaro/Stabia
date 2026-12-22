@@ -431,6 +431,7 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
         trust.push_str("⇄ remote · ");
     }
     let right = match &app.settings.status_line {
+        Some(template) if template.starts_with('!') => format!("{trust}{} ", clean(&app.status_command.line())),
         Some(template) => {
             let folder = app.root.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             let text = template
@@ -739,6 +740,9 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     }
     if let Some(viewer) = &app.viewer {
         viewing(frame, viewer);
+    }
+    if let Some(panel) = &app.router_panel {
+        panel.draw(frame, &app.router);
     }
     if elapsed.is_none() {
         crate::theme::apply(app.settings.theme.as_deref().unwrap_or("default"), frame.buffer_mut());

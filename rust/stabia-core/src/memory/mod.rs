@@ -1,7 +1,3 @@
-/// Memory store — persistent agent memories across sessions.
-/// Equivalent to the C# memory system from KodinnCli.Core.Memory.
-
-use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 /// A single memory entry stored by the agent.

@@ -268,11 +268,18 @@ pub(crate) fn job_ended(app: &mut App, chat: u64, job: usize) {
         let _ = all.set_talk(&errand.colleague, &app.shield.mask(&talk));
         app.chats[chat_at].push(crate::app::Entry::Info(format!("{}: {answer}", errand.colleague)));
     }
-    distill(app, &errand.colleague, None);
+    distill(app, &errand.colleague, None, None);
 }
 
-fn distill(app: &mut App, name: &str, from: Option<u64>) {
-    let provider = app.aside.clone();
+/// `model` is another model of the provider in use.
+fn distill(app: &mut App, name: &str, from: Option<u64>, model: Option<&str>) {
+    let provider = match model {
+        None => app.aside.clone(),
+        Some(model) => match crate::app::provider_for(&app.provider_id, Some(model), None, &app.router, &app.settings) {
+            Ok(provider) => app.wrapped(&app.provider_id, provider),
+            Err(e) => return app.error(e),
+        },
+    };
     let (say, shield, name) = (reporter(app), app.shield.clone(), name.to_string());
     tokio::spawn(async move {
         let all = Colleagues::new(&settings::home());
@@ -311,7 +318,7 @@ fn colleagues(app: &mut App, rest: &[&str], argument: &str) {
                     if let JobState::Finished(answer) = &job.state {
                         let folder = app.root.display().to_string();
                         let _ = all.record(&colleague.name, &folder, &job.description, answer, &app.shield);
-                        distill(app, &colleague.name, None);
+                        distill(app, &colleague.name, None, None);
                     }
                     app.info(format!("{} is now a colleague.", colleague.name));
                 }
@@ -353,11 +360,24 @@ fn colleagues(app: &mut App, rest: &[&str], argument: &str) {
         ["forget", name] => report(app, all.forget(name).map(|n| format!("{n} was forgotten."))),
         ["freeze", name] => report(app, all.set_frozen(name, true).map(|_| "Frozen.".to_string())),
         ["unfreeze", name] => report(app, all.set_frozen(name, false).map(|_| "Unfrozen.".to_string())),
-        ["distill", name] => distill(app, name, None),
-        ["distill", name, "from", round] => match round.parse() {
-            Ok(round) => distill(app, name, Some(round)),
-            Err(_) => app.error("/colleagues distill NAME from N"),
-        },
+        ["distill", name, options @ ..] => {
+            let (mut from, mut model, mut words) = (None, None, options.iter());
+            while let Some(word) = words.next() {
+                match *word {
+                    "from" => {
+                        // `from 3` and `from round 3` say the same.
+                        let number = words.next().filter(|w| **w != "round").or_else(|| words.next());
+                        match number.and_then(|n| n.parse().ok()) {
+                            Some(n) => from = Some(n),
+                            None => return app.error("/colleagues distill NAME from round N"),
+                        }
+                    }
+                    "on" => model = words.next().copied(),
+                    _ => return app.error("/colleagues distill NAME [from round N] [on MODEL]"),
+                }
+            }
+            distill(app, name, from, model)
+        }
         _ => app.error("/colleagues: see /colleagues"),
     }
 }

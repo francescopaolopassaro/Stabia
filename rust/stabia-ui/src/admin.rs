@@ -64,6 +64,7 @@ pub(crate) fn run(app: &mut App, command: &str, rest: &[&str], argument: &str) -
         "/output-style" => output_style(app, argument),
         "/branch" => branch(app),
         "/statusline" => status_line(app, argument),
+        "/reviewer" => reviewer(app, argument),
         "/cd" => change_folder(app, argument),
         "/autocompact" => auto_compact(app, rest),
         "/background" => {
@@ -781,10 +782,29 @@ fn sandbox(app: &mut App, rest: &[&str]) {
     }
 }
 
+fn reviewer(app: &mut App, name: &str) {
+    match name {
+        "" => app.info(format!(
+            "Reviewer: {}\nIn auto mode this model looks at each command, write and request and can refuse it; it never asks.\n\
+             /reviewer PROVIDER · /reviewer off",
+            app.settings.reviewer.as_deref().unwrap_or("off")
+        )),
+        "off" => change(app, &settings::home(), |s| s.reviewer = None, "Reviewer off. It applies to new tabs and after /clear.".into()),
+        _ => {
+            if let Err(e) = crate::app::model_config(name, None, None, &app.settings) {
+                return app.error(e);
+            }
+            let chosen = name.to_string();
+            let said = format!("{chosen} reviews auto mode in new tabs and after /clear.");
+            change(app, &settings::home(), |s| s.reviewer = Some(chosen), said);
+        }
+    }
+}
+
 fn status_line(app: &mut App, template: &str) {
     match template {
         "" => app.info(format!(
-            "Status line: {}\n/statusline TEXT with {{model}} {{provider}} {{folder}} {{branch}} {{tokens}} · /statusline default",
+            "Status line: {}\n/statusline TEXT with {{model}} {{provider}} {{folder}} {{branch}} {{tokens}} · /statusline !COMMAND (its first line, every 5 s) · /statusline default",
             app.settings.status_line.as_deref().unwrap_or("default")
         )),
         "default" => change(app, &settings::home(), |s| s.status_line = None, "Status line restored.".into()),

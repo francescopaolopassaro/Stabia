@@ -7,10 +7,12 @@ mod dock;
 mod extra;
 mod control;
 mod headless;
+mod import;
 mod lang;
 mod markdown;
 mod prompts;
 mod sessions;
+mod status;
 mod update;
 mod theme;
 mod vim;
@@ -23,6 +25,7 @@ mod market;
 mod overrides;
 mod remote;
 mod roles;
+mod router_panel;
 mod serve;
 mod work;
 mod settings;
@@ -48,3 +51,24 @@ pub async fn send_remote(text: &str) -> Result<String, String> {
 }
 
 pub use commands::{add_provider, list_providers_text, test_provider, NewProvider};
+
+/// Reads an export of `tools/kodinn-export` from standard input and keeps what is new.
+pub fn import_kodinn() -> Result<String, String> {
+    use std::io::BufRead;
+    let export = std::io::stdin()
+        .lock()
+        .lines()
+        .map_while(Result::ok)
+        // `dotnet run` may say things of its own first.
+        .find_map(|line| {
+            let line = line.trim_start_matches('\u{feff}');
+            line.starts_with("{\"kodinn\"").then(|| serde_json::from_str::<serde_json::Value>(line).ok()).flatten()
+        })
+        .ok_or("nothing to import: pipe tools/kodinn-export into this command")?;
+    let home = settings::home();
+    let mut saved = settings::Settings::load(&home)?;
+    let router = stabia_core::free_router::FreeRouter::open_or_recover(&home.join("freerouter"))?;
+    let said = import::merge(&export, &mut saved, &router)?;
+    saved.save(&home)?;
+    Ok(said)
+}
