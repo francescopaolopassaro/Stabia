@@ -12,6 +12,7 @@ mod update;
 mod usage;
 mod admin;
 mod orchestra;
+mod market;
 mod work;
 mod settings;
 mod view;

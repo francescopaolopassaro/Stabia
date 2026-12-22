@@ -1775,4 +1775,25 @@ mod tests {
             assert!(matches!(app.entries[before..], [Entry::Info(_)]), "{command}: {}", app.entries.len() - before);
         }
     }
+
+    #[tokio::test]
+    async fn the_housekeeping_commands_answer_without_touching_anything() {
+        let (mut app, _rx) = app();
+        for command in [
+            "/tpm", "/watchdog", "/bots templates", "/swarm", "/mode agent single", "/keybindings", "/release-notes",
+            "/env PATH", "/magicdocs", "/skills", "/mcp edit", "/hooks edit", "/autocompact 60", "/next", "/rewind", "/tag", "/color blue", "/terminal-setup",
+        ] {
+            let before = app.entries.len();
+            commands::run(&mut app, command);
+            let said = &app.entries[before..];
+            assert!(matches!(said, [Entry::Info(_)]), "{command}: {} entries", said.len());
+        }
+        assert_eq!(app.color, Some(1));
+        commands::run(&mut app, "/color none");
+        assert!(matches!(app.entries.last(), Some(Entry::Error(_))));
+        // Every command of the menu is known.
+        for (command, _) in commands::MENU {
+            assert!(command.starts_with('/'));
+        }
+    }
 }

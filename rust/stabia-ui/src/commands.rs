@@ -11,7 +11,7 @@ use crate::app::{Action, Entry, App, Mode, Msg};
 use crate::dock::Tab;
 use crate::extra;
 use crate::work;
-use crate::{admin, orchestra};
+use crate::{admin, market, orchestra};
 use crate::settings::{self, Provider, Settings};
 
 /// The menu shown while typing a command.
@@ -30,7 +30,9 @@ pub const MENU: &[(&str, &str)] = &[
     ("/squeeze", "shorten tool output"),
     ("/export", "save the conversation as markdown"),
     ("/mouse", "on or off"),
-    ("/skills", "what skills there are"),
+    ("/skills", "installed skills and the market"),
+    ("/mcp", "MCP servers"),
+    ("/hooks", "commands run around tools"),
     ("/update", "install the latest version"),
     ("/wasp", "see the entrance again"),
     ("/think", "how hard the model thinks"),
@@ -111,7 +113,8 @@ Commands
   /squeeze [on|off|code off|comments|skeleton|terse|reload]
   /export [FILE]            the conversation as markdown
   /mouse on | off           off to select text freely
-  /skills                   the skills found
+  /skills [market|install|remove|repos]
+  /mcp [add|remove|reload] · /hooks [edit]
   /compact                  summarise the conversation to free room
   /resume [N]               this folder's saved conversations
   /tab [PROVIDER [MODEL]] | /tab close
@@ -246,16 +249,6 @@ pub(crate) fn run(app: &mut App, line: &str) {
             };
             app.info(format!("Mouse {}.", if app.mouse { "on" } else { "off" }));
         }
-        "/skills" => {
-            let folders = [crate::settings::home().join("skills"), app.root.join(".stabia").join("skills")];
-            let found = stabia_core::agents::extensions::find_skills(&folders);
-            let lines: Vec<String> = found.iter().map(|s| format!("  {} — {}", s.name, s.description)).collect();
-            app.info(if lines.is_empty() {
-                format!("No skill yet: add NAME/SKILL.md under {}", folders[0].display())
-            } else {
-                lines.join("\n")
-            });
-        }
         "/resume" => resume(app, &first),
         "/tab" if first == "close" => app.close_tab(),
         "/tab" => {
@@ -292,6 +285,7 @@ pub(crate) fn run(app: &mut App, line: &str) {
         "/rename" => extra::rename(app, line[command.len()..].trim()),
         "/commands" => extra::list_custom(app),
         "/version" | "/about" => app.info(format!("Stabia {}", env!("CARGO_PKG_VERSION"))),
+        _ if market::run(app, &command, &rest) => {}
         _ if orchestra::run(app, &command, &rest, line[command.len()..].trim()) => {}
         _ if admin::run(app, &command, &rest, line[command.len()..].trim()) => {}
         _ if extra::prompt_command(app, &command, line[command.len()..].trim()) => {}
