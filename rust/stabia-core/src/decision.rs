@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
+use crate::model_market as market;
+
 /// The published checkpoints.
 pub const REPOSITORY: &str = "convaiinnovations/laya";
 /// name, folder in the repository, what it is.
@@ -73,38 +75,13 @@ pub fn installed(home: &Path, model: &str) -> bool {
 }
 
 /// Fetches a checkpoint; `progress` hears of each file and every 100 MB.
-pub async fn download(home: &Path, model: &str, progress: impl Fn(String)) -> Result<(), String> {
-    use std::io::Write;
+pub async fn download(home: &Path, model: &str, progress: &(dyn Fn(String) + Send + Sync)) -> Result<(), String> {
     let (_, sub, _) = MODELS.iter().find(|m| m.0 == model).ok_or("unknown decision model")?;
-    let http = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(20))
-        .user_agent("stabia")
-        .build()
-        .map_err(|e| e.to_string())?;
+    let published = market::files(REPOSITORY, sub).await?;
     for file in FILES {
-        let target = folder(home, model).join(file);
-        if target.is_file() {
-            continue;
-        }
-        let parent = target.parent().ok_or("bad path")?;
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        let prefix = if sub.is_empty() { String::new() } else { format!("{sub}/") };
-        let url = format!("https://huggingface.co/{REPOSITORY}/resolve/main/{prefix}{file}");
-        progress(format!("downloading {file}"));
-        let mut response = http.get(url).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?;
-        // Written aside, then renamed: a broken download is never taken for a model.
-        let part = target.with_extension("part");
-        let mut out = std::fs::File::create(&part).map_err(|e| e.to_string())?;
-        let (mut got, mut told) = (0u64, 0u64);
-        while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
-            out.write_all(&chunk).map_err(|e| e.to_string())?;
-            got += chunk.len() as u64;
-            if got / 100_000_000 > told {
-                told = got / 100_000_000;
-                progress(format!("{file}: {} MB", got / 1_000_000));
-            }
-        }
-        std::fs::rename(&part, &target).map_err(|e| e.to_string())?;
+        let path = if sub.is_empty() { file.to_string() } else { format!("{sub}/{file}") };
+        let remote = published.iter().find(|f| f.path == path).ok_or_else(|| format!("the repository has no {path}"))?;
+        market::fetch(REPOSITORY, &path, remote.sha256.as_deref(), &folder(home, model).join(file), progress).await?;
     }
     Ok(())
 }

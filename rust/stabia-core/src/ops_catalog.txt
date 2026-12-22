@@ -1,0 +1,209 @@
+git|git.status|r|Working tree state|git status
+git|git.branches|r|All branches, local and remote|git branch -a
+git|git.fetch|c|Fetch every remote and prune|git fetch --all --prune
+git|git.checkout|c|Switch to a branch|git checkout <branch>
+git|git.new-branch|c|Create and switch to a new branch|git checkout -b <branch>
+git|git.switch|c|Switch branch|git switch <branch>
+git|git.add|c|Stage files (or . for all)|git add <file=.>
+git|git.commit|c|Commit the staged changes|git commit -m <message>
+git|git.amend|d|Amend the last commit without changing its message|git commit --amend --no-edit
+git|git.pull-rebase|c|Pull with rebase|git pull --rebase origin <branch>
+git|git.merge|c|Merge a branch, always with a merge commit|git merge --no-ff <branch>
+git|git.merge-abort|c|Abort a merge in progress|git merge --abort
+git|git.rebase|d|Rebase the current branch on another|git rebase <branch>
+git|git.rebase-abort|c|Abort a rebase in progress|git rebase --abort
+git|git.cherry-pick|c|Apply one commit here|git cherry-pick <commit>
+git|git.tag|c|Annotated release tag, e.g. v1.2.3|git tag -a <tag> -m <message>
+git|git.push|c|Push a branch|git push origin <branch>
+git|git.push-tags|c|Push every tag|git push origin --tags
+git|git.push-force|d|Force push, only if nobody pushed meanwhile|git push --force-with-lease origin <branch>
+git|git.revert|c|Undo a commit with a new commit|git revert --no-edit <commit>
+git|git.reset-soft|d|Undo the last commit, keep the changes staged|git reset --soft HEAD~1
+git|git.reset-hard|d|Throw away the last commit AND its changes|git reset --hard HEAD~1
+git|git.stash|c|Stash the working changes|git stash push -m <message>
+git|git.stash-pop|c|Bring the last stash back|git stash pop
+git|git.log|r|Last commits, one line each|git log --oneline -n <count=20>
+git|git.diff-commits|r|Diff between two commits or branches|git diff <from> <to>
+github|gh.issue-create|c|Open an issue|gh issue create --title <title> --body <body>
+github|gh.issue-list|r|List open issues|gh issue list --limit <count=20>
+github|gh.issue-close|c|Close an issue|gh issue close <number>
+github|gh.pr-create|c|Open a pull request|gh pr create --title <title> --body <body> [--base <base>]
+github|gh.pr-list|r|List pull requests|gh pr list --limit <count=20>
+github|gh.pr-checks|r|CI status of a pull request|gh pr checks <number>
+github|gh.pr-merge|d|Merge a pull request (squash)|gh pr merge <number> --squash --delete-branch
+github|gh.release-create|c|Publish a GitHub release for a tag|gh release create <tag> --title <title> --notes <notes>
+github|gh.run-list|r|Latest workflow runs|gh run list --limit <count=10>
+github|gh.run-log-failed|r|Log of the failed steps of a run|gh run view <run> --log-failed @tail=200
+remote|ssh.run|c|Run one command on a server over SSH|ssh -o BatchMode=yes -o ConnectTimeout=15 [-i <key>] [-p <port>] <target> <command>
+remote|scp.upload|c|Copy a folder or file to a server|scp -r [-i <key>] <local> <target>:<remote>
+remote|scp.download|c|Copy from a server to here|scp -r [-i <key>] <target>:<remote> <local>
+remote|rsync.deploy|d|Mirror a folder to a server (deletes what is not here; skips .git and node_modules)|rsync -avz --delete --exclude=.git --exclude=node_modules <local> <target>:<remote>
+remote|rsync.dry-run|r|Show what rsync deploy would change, changing nothing|rsync -avzn --delete --exclude=.git --exclude=node_modules <local> <target>:<remote>
+remote|fs.chown|d|Change owner of a path, recursively|chown -R <owner> <path>
+remote|fs.chmod|c|Change permissions of a path, recursively (e.g. 755, 640)|chmod -R <mode> <path>
+remote|fs.ls|r|List a folder with permissions|ls -la <path=.>
+remote|sys.whoami|r|Which user am I|whoami
+remote|sys.env|r|Environment variables|printenv
+system|svc.status|r|State of a systemd service|systemctl status <service> --no-pager
+system|svc.start|c|Start a service|systemctl start <service>
+system|svc.stop|d|Stop a service|systemctl stop <service>
+system|svc.restart|c|Restart a service|systemctl restart <service>
+system|svc.reload|c|Reload a service's configuration|systemctl reload <service>
+system|svc.enable|c|Start a service at boot|systemctl enable <service>
+system|svc.disable|c|Do not start a service at boot|systemctl disable <service>
+system|svc.daemon-reload|c|Re-read the unit files|systemctl daemon-reload
+system|svc.logs|r|Recent log of a service|journalctl -u <service> --no-pager -n <lines=200>
+system|svc.logs-since|r|Log of a service since a time (e.g. "1 hour ago")|journalctl -u <service> --no-pager --since <since> @tail=400
+system|nginx.test|r|Check the nginx configuration|nginx -t
+system|nginx.reload|c|Reload nginx|systemctl reload nginx
+system|apache.test|r|Check the Apache configuration|apache2ctl configtest
+system|apache.reload|c|Reload Apache|systemctl reload apache2
+system|caddy.validate|r|Check the Caddyfile|caddy validate --config <config=/etc/caddy/Caddyfile>
+system|caddy.reload|c|Reload Caddy|caddy reload --config <config=/etc/caddy/Caddyfile>
+docker|docker.ps|r|Running containers|docker ps
+docker|docker.ps-all|r|All containers|docker ps -a
+docker|docker.pull|c|Pull an image|docker pull <image>
+docker|docker.build|c|Build an image from the current folder|docker build -t <image> <context=.>
+docker|docker.tag|c|Tag an image for a registry|docker tag <source> <target>
+docker|docker.push|c|Push an image to a registry|docker push <image>
+docker|docker.run|c|Run a container in the background|docker run -d --name <name> -p <ports> [--env-file <envfile>] <image>
+docker|docker.stop|c|Stop a container|docker stop <container>
+docker|docker.rm|d|Remove a container|docker rm <container>
+docker|docker.rmi|d|Remove an image|docker rmi <image>
+docker|docker.exec|c|Run a command inside a container|docker exec <container> <command>
+docker|docker.logs|r|Last log lines of a container|docker logs --tail <lines=200> <container>
+docker|docker.inspect|r|Container details|docker inspect <container>
+docker|docker.stats|r|CPU and memory of the containers|docker stats --no-stream
+docker|compose.pull|c|Pull the images of the stack|docker compose pull
+docker|compose.build|c|Rebuild the stack without cache|docker compose build --no-cache
+docker|compose.up|c|Start the stack, removing orphans|docker compose up -d --remove-orphans
+docker|compose.down|d|Stop and remove the stack|docker compose down
+docker|compose.restart|c|Restart a service of the stack|docker compose restart <service>
+docker|compose.ps|r|State of the stack|docker compose ps
+docker|compose.logs|r|Last log lines of the stack|docker compose logs --tail <lines=200> [<service>]
+kubernetes|k8s.pods|r|Pods of a namespace|kubectl get pods -n <namespace=default>
+kubernetes|k8s.overview|r|Services, deployments and ingresses|kubectl get svc,deploy,ingress -n <namespace=default>
+kubernetes|k8s.apply|c|Apply a manifest|kubectl apply -f <manifest>
+kubernetes|k8s.set-image|c|Roll out a new image|kubectl set image deployment/<deployment> <container>=<image> -n <namespace=default>
+kubernetes|k8s.rollout-status|r|Wait for and show a rollout|kubectl rollout status deployment/<deployment> -n <namespace=default>
+kubernetes|k8s.rollout-undo|d|Go back to the previous rollout|kubectl rollout undo deployment/<deployment> -n <namespace=default>
+kubernetes|k8s.logs|r|Last log lines of a pod|kubectl logs --tail <lines=200> <pod> -n <namespace=default>
+kubernetes|k8s.describe|r|Details and events of a pod|kubectl describe pod <pod> -n <namespace=default>
+kubernetes|k8s.exec|c|Run a command inside a pod|kubectl exec <pod> -n <namespace=default> -- <command>
+kubernetes|helm.deploy|c|Install or upgrade a release|helm upgrade --install <release> <chart> -n <namespace=default> -f <values>
+kubernetes|helm.rollback|d|Roll a release back|helm rollback <release> -n <namespace=default>
+node|npm.ci|c|Clean install from the lockfile|npm ci
+node|npm.install-prod|c|Install production dependencies only|npm install --omit=dev
+node|npm.build|c|Build|npm run build
+node|npm.lint|r|Lint|npm run lint
+node|npm.test|r|Run the tests|npm test
+node|tsc.check|r|Type-check without emitting|npx tsc --noEmit
+node|pnpm.install|c|Install production dependencies from the lockfile|pnpm install --frozen-lockfile --prod
+node|pnpm.build|c|Build|pnpm run build
+node|yarn.install|c|Install production dependencies from the lockfile|yarn install --frozen-lockfile --production
+node|yarn.build|c|Build|yarn build
+node|pm2.start|c|Start the app from the ecosystem file|pm2 start <ecosystem=ecosystem.config.js> --env production
+node|pm2.reload|c|Zero-downtime reload|pm2 reload <app>
+node|pm2.restart|c|Restart|pm2 restart <app>
+node|pm2.list|r|Processes managed by pm2|pm2 list
+node|pm2.logs|r|Last lines of an app's log|pm2 logs <app> --lines <lines=200> --nostream
+node|pm2.save|c|Remember the process list across reboots|pm2 save
+node|bun.install|c|Install production dependencies from the lockfile|bun install --frozen-lockfile --production
+node|bun.build|c|Build|bun run build
+node|bun.start|c|Start|bun run start
+python|py.venv|c|Create a virtual environment|python3 -m venv <dir=.venv>
+python|pip.install|c|Install requirements|pip install -r <file=requirements.txt>
+python|poetry.install|c|Install main dependencies|poetry install --only main --no-interaction
+python|poetry.migrate|c|Run Django migrations through Poetry|poetry run python manage.py migrate
+python|uv.sync|c|Sync dependencies from the lockfile|uv sync --frozen --no-dev
+python|django.collectstatic|c|Collect static files|python manage.py collectstatic --noinput
+python|django.migrate|c|Apply Django migrations|python manage.py migrate
+python|alembic.upgrade|c|Apply Alembic migrations|alembic upgrade head
+python|gunicorn.start|c|Start Gunicorn (daemon)|gunicorn <app> -w <workers=4> -b <bind=0.0.0.0:8000> --daemon
+python|uvicorn.start|c|Start Uvicorn|uvicorn <app> --host <host_bind=0.0.0.0> --port <port_bind=8000> --workers <workers=4>
+python|celery.worker|c|Start a Celery worker|celery -A <app> worker -l info
+php|composer.install|c|Install production dependencies|composer install --no-dev --optimize-autoloader --no-interaction
+php|artisan.migrate|c|Laravel migrations|php artisan migrate --force
+php|artisan.cache|c|Cache Laravel config|php artisan config:cache
+php|artisan.route-cache|c|Cache Laravel routes|php artisan route:cache
+php|artisan.view-cache|c|Cache Laravel views|php artisan view:cache
+php|artisan.queue-restart|c|Restart Laravel queue workers|php artisan queue:restart
+php|symfony.cache-clear|c|Clear the Symfony production cache|php bin/console cache:clear --env=prod
+php|symfony.migrate|c|Doctrine migrations|php bin/console doctrine:migrations:migrate --no-interaction
+php|php-fpm.reload|c|Reload PHP-FPM|systemctl reload <fpm=php8.3-fpm>
+go|go.download|c|Download modules|go mod download
+go|go.verify|r|Verify modules|go mod verify
+go|go.test|r|Run every test|go test ./...
+go|go.build|c|Static Linux amd64 build|go build -ldflags=-s -w -o <output> ./cmd/<app>
+java|mvn.package|c|Maven package without tests|./mvnw clean package -DskipTests
+java|gradle.build|c|Gradle build without tests|./gradlew build -x test
+java|gradle.bootjar|c|Spring Boot jar|./gradlew bootJar
+java|java.run|c|Run a jar with the prod profile|java -jar -Dspring.profiles.active=<profile=prod> <jar>
+dotnet|dotnet.restore|c|Restore packages|dotnet restore
+dotnet|dotnet.build|c|Release build|dotnet build -c Release --no-restore
+dotnet|dotnet.publish|c|Publish a release|dotnet publish -c Release -o <output=./publish> --no-build
+dotnet|dotnet.test|r|Run the tests|dotnet test -c Release --nologo
+dotnet|dotnet.ef-update|c|Apply EF Core migrations|dotnet ef database update
+dotnet|dotnet.run|c|Run a published app|dotnet <dll> --urls <urls=http://0.0.0.0:5000>
+rust|cargo.fetch|c|Download dependencies|cargo fetch
+rust|cargo.check|r|Check without building|cargo check
+rust|cargo.build|c|Release build|cargo build --release
+ruby|bundle.deployment|c|Enable deployment mode|bundle config set --local deployment true
+ruby|bundle.install|c|Install without development and test gems|bundle install --without development test
+ruby|rails.migrate|c|Rails migrations in production|bundle exec rails db:migrate
+ruby|rails.assets|c|Precompile assets in production|bundle exec rails assets:precompile
+ruby|puma.start|c|Start Puma|bundle exec puma -C <config=config/puma.rb>
+data|pg.dump|c|PostgreSQL backup (custom format)|pg_dump -h <dbhost> -U <dbuser> -Fc -f <output=backup.dump> <db>
+data|pg.tables|r|List PostgreSQL tables|psql -h <dbhost> -U <dbuser> -d <db> -c \dt
+data|pg.query|c|Run one SQL statement on PostgreSQL|psql -h <dbhost> -U <dbuser> -d <db> -c <sql>
+data|mysql.dump|c|MySQL backup|mysqldump -h <dbhost> -u <dbuser> -r <output=backup.sql> <db>
+data|mysql.tables|r|List MySQL tables|mysql -h <dbhost> -u <dbuser> -D <db> -e SHOW TABLES;
+data|redis.ping|r|Is Redis answering|redis-cli -h <dbhost> -p <redis_port=6379> ping
+data|redis.memory|r|Redis memory use|redis-cli -h <dbhost> -p <redis_port=6379> info memory
+data|minio.alias|c|Register a MinIO/S3 endpoint|mc alias set <alias> <endpoint> <access_key> <secret_key>
+data|minio.mirror|d|Mirror a folder to a bucket|mc mirror <local> <alias>/<bucket>
+data|s3.sync|d|Sync a folder to S3 (deletes what is not here)|aws s3 sync <local> s3://<bucket>/<prefix> --delete
+data|s3.sync-dry-run|r|Show what the S3 sync would change|aws s3 sync <local> s3://<bucket>/<prefix> --delete --dryrun
+cloud|aws.whoami|r|Which AWS account am I using|aws sts get-caller-identity
+cloud|aws.ecs-deploy|c|Force a new ECS deployment|aws ecs update-service --cluster <cluster> --service <service> --force-new-deployment
+cloud|aws.ecr-login|c|Log Docker in to ECR|aws ecr get-login-password --region <region>
+cloud|aws.lambda-deploy|c|Upload a zip to a Lambda function|aws lambda update-function-code --function-name <function> --zip-file fileb://<zip>
+cloud|aws.cfn-deploy|c|Deploy a CloudFormation template|aws cloudformation deploy --template-file <template> --stack-name <stack> --capabilities CAPABILITY_IAM
+cloud|az.whoami|r|Which Azure account am I using|az account show
+cloud|az.webapp-deploy|c|Deploy a zip to an Azure App Service|az webapp deploy --resource-group <group> --name <app> --src-path <zip>
+cloud|az.acr-login|c|Log Docker in to Azure Container Registry|az acr login --name <registry>
+cloud|az.aks-credentials|c|Get kubectl credentials for an AKS cluster|az aks get-credentials --resource-group <group> --name <cluster>
+cloud|vercel.preview|c|Deploy a preview to Vercel|vercel deploy --yes
+cloud|vercel.prod|c|Deploy to production on Vercel|vercel deploy --prod --yes
+cloud|vercel.logs|r|Logs of a Vercel deployment|vercel logs <url> @tail=200
+cloud|netlify.prod|c|Deploy to production on Netlify|netlify deploy --prod --dir <dir>
+cloud|ftp.upload|c|Upload one file to an FTP server (set the user and password in curl's netrc or the URL)|curl -T <file> <url>
+diag|net.health|r|GET a URL and show the headers|curl -i -s -X GET <url>
+diag|proc.info|r|One process by pid: path, start, memory, threads, parent, command line (any OS)|@native proc.info <pid>
+system|proc.kill|d|End a process by pid, with its children (any OS)|@native proc.kill <pid>
+diag|net.dns|r|Resolve a name or an address, with timing (any OS)|@native net.dns <domain>
+diag|net.trace|r|Route to a host, hop by hop (any OS)|@native net.trace <target>
+diag|net.interfaces|r|Network adapters: state, speed, addresses, gateways, DNS (any OS)|@native net.interfaces
+diag|net.http|r|GET a URL: redirects, status, timing, headers, start of the body (any OS)|@native net.http <url>
+diag|net.tls|r|TLS certificate, protocol, validity and trust of a host (any OS)|@native net.tls <domain> [<port=443>]
+diag|net.post|c|POST JSON to a URL, verbose|curl -v -X POST <url> -H Content-Type:application/json -d <json>
+diag|net.ports|r|Listening ports with the owning process, and the TCP connections (any OS)|@native net.ports
+diag|net.port-owner|r|Which process uses a TCP port (any OS)|@native net.port-owner <port>
+diag|proc.find|r|Find a process by name: pid, memory, path (any OS)|@native proc.find <name>
+diag|proc.top|r|Heaviest processes by CPU then memory (any OS)|@native proc.top [<count=25>]
+diag|disk.free|r|Free disk space|df -h
+diag|disk.usage|r|Size of a folder|du -sh <path=.>
+diag|mem.free|r|Free memory|free -h
+diag|sys.uptime|r|Uptime and load|uptime
+diag|dns.dig|r|Resolve a name|dig +short <domain>
+diag|dns.nslookup|r|Resolve a name (nslookup)|nslookup <domain>
+diag|net.ping|r|Ping 4 times (any OS)|@native net.ping <target>
+diag|net.port-open|r|Is a TCP port reachable, and how fast (any OS)|@native net.port-open <target> <port>
+diag|ssl.check|r|Certificate dates and subject of a domain|openssl s_client -connect <domain>:443 -servername <domain>
+diag|certbot.list|r|Certificates managed by certbot|certbot certificates
+diag|certbot.renew-dry-run|r|Test the renewal|certbot renew --dry-run
+diag|log.nginx-error|r|Last nginx errors|tail -n <lines=200> /var/log/nginx/error.log
+diag|log.syslog|r|Last lines of the system log|tail -n <lines=200> /var/log/syslog
+diag|log.dmesg|r|Last kernel messages|dmesg -T @tail=50
+diag|fw.ufw|r|Firewall rules (ufw)|ufw status
+diag|fw.iptables|r|Firewall rules (iptables)|iptables -L -n

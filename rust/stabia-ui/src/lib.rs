@@ -12,6 +12,7 @@ mod update;
 mod usage;
 mod admin;
 mod orchestra;
+mod local;
 mod market;
 mod remote;
 mod serve;

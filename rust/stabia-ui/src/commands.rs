@@ -32,6 +32,11 @@ pub const MENU: &[(&str, &str)] = &[
     ("/mouse", "on or off"),
     ("/skills", "installed skills and the market"),
     ("/browser", "the real browser the agent drives"),
+    ("/decision", "local decision models"),
+    ("/localmodels", "model market: download and use GGUF"),
+    ("/cognition", "layered memory"),
+    ("/colleagues", "workers kept across sessions"),
+    ("/peers", "other open sessions"),
     ("/remote", "control from another program"),
     ("/mcp", "MCP servers"),
     ("/hooks", "commands run around tools"),
@@ -118,6 +123,11 @@ Commands
   /skills [market|install|remove|repos]
   /mcp [add|remove|reload] · /hooks [edit]
   /browser [close]          the real browser the agent tests pages with
+  /localmodels [get|search|use]   download and run GGUF models with DesireeIA
+  /decision [download|on|off|test]  local models that advise on risk and routing
+  /cognition [recall|remember]    layered memory: episodes, facts, procedures
+  /colleagues [keep|bring|ask]    workers that learn across sessions
+  /peers [send NAME TEXT]         the other open sessions
   /remote [on|off]          accept `stabia send` from this machine
   /compact                  summarise the conversation to free room
   /resume [N]               this folder's saved conversations
@@ -321,6 +331,7 @@ pub(crate) fn run(app: &mut App, line: &str) {
                 None => "Remote control off. /remote on lets `stabia send` reach this window.".to_string(),
             }),
         },
+        _ if crate::local::run(app, &command, &rest, line[command.len()..].trim()) => {}
         _ if market::run(app, &command, &rest) => {}
         _ if orchestra::run(app, &command, &rest, line[command.len()..].trim()) => {}
         _ if admin::run(app, &command, &rest, line[command.len()..].trim()) => {}

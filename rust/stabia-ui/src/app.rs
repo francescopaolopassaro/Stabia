@@ -26,6 +26,10 @@ use stabia_core::llm::guard::{Guard, Guarded, Tpm};
 use stabia_core::agents::team::Board;
 use stabia_core::browser::BrowserTool;
 use crate::remote;
+use crate::local;
+use stabia_core::agents::cognition::Cognition;
+use stabia_core::decision::Decisions;
+use stabia_core::peers::Peers;
 use crate::{admin, usage, work};
 use stabia_core::agents::{Agent, AgentEvent, AgentSink, SendOutcome, SendResult, Inbox};
 use stabia_core::compressor::squeeze::{CodeMode, Squeezer, TERSE};
@@ -67,6 +71,8 @@ pub struct Options {
 pub(crate) enum Msg {
     /// A `/shell` command ended: tab, command, status, output.
     Shell(u64, String, String, String),
+    /// From work away from the screen: tab, what to say.
+    Note(u64, Result<String, String>),
     /// Text from `stabia send`, and where to say what became of it.
     Remote(String, oneshot::Sender<Result<String, String>>),
     Agent(u64, AgentEvent),
@@ -487,6 +493,11 @@ pub(crate) struct App {
     pub mouse: bool,
     /// The rate limit and watchdog every tab shares.
     pub guard: Arc<Guard>,
+    pub decisions: Arc<Decisions>,
+    /// This session among the others; `None` in tests.
+    pub peers: Option<Peers>,
+    pub errands: Vec<local::Errand>,
+    peers_heard: Instant,
     /// Set by `/remote on`.
     pub remote: Option<remote::Listening>,
     /// `/shell` asked for a terminal.
@@ -672,6 +683,8 @@ impl App {
         .with_checkpoints(checkpoints.clone())
         .with_board(board.clone())
         .with_browser(browser.clone())
+        .with_decisions(Arc::clone(&self.decisions))
+        .with_cognition(Arc::new(Cognition::for_project(&home, &self.root)))
         .with_agent_types(agent_types(&work::type_folders(&self.root, trusted)))
         .with_memory(Memory::new(&home, &self.root));
         if !cfg!(test) {
@@ -795,6 +808,30 @@ impl App {
             })
             .collect();
         Ok(if said.is_empty() { "done".into() } else { said.join("\n") })
+    }
+
+    /// Announces this session to the others of this machine.
+    pub fn join_peers(&mut self) {
+        let folder = self.root.display().to_string();
+        let name = self.root.file_name().map_or_else(|| "stabia".to_string(), |n| n.to_string_lossy().into_owned());
+        match Peers::join(&settings::home(), &name, &folder) {
+            Ok(peers) => self.peers = Some(peers),
+            Err(e) => self.error(format!("not announced to the other sessions: {e}")),
+        }
+    }
+
+    /// Every two seconds: says we are here and shows what others wrote. A message from another
+    /// session is shown to the user, never given to the agent as an instruction.
+    pub fn hear_peers(&mut self) {
+        if self.peers_heard.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.peers_heard = Instant::now();
+        let Some(peers) = &mut self.peers else { return };
+        let _ = peers.announce();
+        for message in peers.receive() {
+            self.info(format!("✉ from {}: {}", view::clean(&message.from), view::clean(&message.text)));
+        }
     }
 
     /// Takes up what reached an idle tab's inbox.
@@ -952,10 +989,25 @@ impl App {
             Msg::Agent(id, event) => {
                 if let Some(at) = self.chats.iter().position(|c| c.id == id) {
                     let ended = matches!(event, AgentEvent::BackgroundDone { .. } | AgentEvent::Message { .. });
+                    let job = match &event {
+                        AgentEvent::BackgroundDone { id, .. } => Some(*id),
+                        _ => None,
+                    };
                     self.chats[at].agent_event(event);
+                    if let Some(job) = job {
+                        local::job_ended(self, id, job);
+                    }
                     if ended {
                         self.run_waiting(at);
                     }
+                }
+            }
+            Msg::Note(id, outcome) => {
+                if let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) {
+                    chat.push(match outcome {
+                        Ok(text) => Entry::Info(text),
+                        Err(text) => Entry::Error(text),
+                    });
                 }
             }
             Msg::Remote(text, reply) => {
@@ -1490,6 +1542,10 @@ impl App {
                 tpm: if cfg!(test) { Tpm::default() } else { Tpm::load(settings::home().join("tpm.json")) },
                 ..Default::default()
             }),
+            decisions: Arc::new(Decisions::open(&if cfg!(test) { std::env::temp_dir().join("stabia-no-decisions") } else { settings::home() })),
+            peers: None,
+            errands: Vec::new(),
+            peers_heard: Instant::now(),
             remote: None,
             shell_requested: false,
             working: false,
@@ -1550,6 +1606,7 @@ pub async fn run(options: Options) -> anyhow::Result<()> {
     if app.settings.auto_update() {
         update::in_background(app.tx.clone());
     }
+    app.join_peers();
     let mut terminal = ratatui::init();
     let _ = crossterm::execute!(std::io::stdout(), EnableBracketedPaste, EnableMouseCapture);
     // What was typed to start the program is not for the program.
@@ -1567,6 +1624,7 @@ pub async fn run(options: Options) -> anyhow::Result<()> {
             app.intro = None;
         }
         crate::dock::refresh(&mut app);
+        app.hear_peers();
         if let Err(e) = terminal.draw(|frame| view::draw(frame, &mut app)) {
             break Err(e.into());
         }
@@ -1596,6 +1654,7 @@ pub async fn run(options: Options) -> anyhow::Result<()> {
         }
     };
     app.remote = None;
+    app.peers = None;
     for chat in &app.chats {
         chat.browser.close().await;
     }
@@ -1824,7 +1883,7 @@ mod tests {
         let (mut app, _rx) = app();
         for command in [
             "/tpm", "/watchdog", "/bots templates", "/swarm", "/mode agent single", "/keybindings", "/release-notes",
-            "/env PATH", "/browser", "/remote", "/magicdocs", "/skills", "/mcp edit", "/hooks edit", "/autocompact 60", "/next", "/rewind", "/tag", "/color blue", "/terminal-setup",
+            "/env PATH", "/browser", "/remote", "/decision", "/localmodels", "/cognition", "/colleagues", "/peers", "/magicdocs", "/skills", "/mcp edit", "/hooks edit", "/autocompact 60", "/next", "/rewind", "/tag", "/color blue", "/terminal-setup",
         ] {
             let before = app.entries.len();
             commands::run(&mut app, command);

@@ -8,6 +8,7 @@ pub mod secrets;
 pub mod agents;
 pub mod browser;
 pub mod decision;
+pub mod model_market;
 pub mod peers;
 pub mod sessions;
 pub mod llm;
