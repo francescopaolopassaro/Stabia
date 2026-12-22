@@ -74,5 +74,8 @@ not contain plugins, MCP servers, hooks or the file tools.
 
 ## Keys
 
-F1 help · F2 next panel · F3 agent · F4 permissions · F5 hide panel · F6 next tab · F7 tasks ·
+The panels (tokens, tasks, swarm, privacy, models…) are the buttons under the header: click one to open it over
+the conversation, click it again or press Esc to close it.
+
+F1 help · F2 next panel · F3 agent · F4 permissions · F5 open or close the panel · F6 next tab · F7 tasks ·
 F8 models · F9 new tab · F10 mode · F12 export · Shift+F8 privacy · Shift+F9 compression

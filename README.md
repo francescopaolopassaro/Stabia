@@ -98,7 +98,7 @@ Files and shell · web search · GitHub (`gh`) · 190+ ready-made **ops** (git, 
 - Keys are stored sealed.
 
 ### 💻 A terminal worth living in
-Familiar layout, tabs, live dock panels, mouse, large pastes folded to one line, and a wasp that shows whether it is working or waiting for you.
+Familiar layout, tabs, a menu of live panels that open full screen, mouse, three themes, vim keys, large pastes folded to one line, and a wasp that shows whether it is working or waiting for you.
 
 ### 🤖 Built to be driven
 `stabia -p` for scripts · `stabia serve` (JSON lines) for editors, bots and CI · `/remote` + `stabia send` for the open window.

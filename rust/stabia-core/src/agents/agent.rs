@@ -1430,6 +1430,12 @@ impl Agent {
             said.push_str("\nNo members can run apart here: give each its job with the task tool instead.");
         }
         if let Some(jobs) = self.jobs.clone() {
+            // With members there is nothing left to start: saying so avoids a second set.
+            if let Some(at) = said.find(" Spawn workers").filter(|_| !wanted.is_empty()) {
+                said.truncate(at);
+                said.push_str(" Its members are running: do not start them again nor do their work; call \
+                               workers with action=wait for their answers.");
+            }
             for (name, kind, prompt) in wanted {
                 let description: String = prompt.chars().take(60).collect();
                 let (id, name) = self.start_background(jobs.clone(), kind, &name, &description, prompt);

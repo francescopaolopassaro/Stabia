@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- New layout: the wasp top left, a two-line header, the panels as a menu under it, each opening full screen;
+  no side column. A welcome screen, and STABIA in white.
+- Teams and background workers also work with `-p` and `serve`.
 - Command line: `--resume`, `--fork-session`, `--system-prompt[-file]`, `--append-system-prompt[-file]`, `--allowed-tools`,
   `--disallowed-tools`, `--add-dir`, `--mcp-config`, `--plugin-dir`, `--fallback-model`, `--effort`, `--json-schema`,
   `--background`, `--cwd`, `--worktree`, `--trust`, `--dangerously-skip-permissions`.
