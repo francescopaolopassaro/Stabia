@@ -410,6 +410,11 @@ impl Agent {
         self
     }
 
+    /// Background workers still at it.
+    pub fn workers_running(&self) -> usize {
+        self.jobs.as_ref().map_or(0, Jobs::running)
+    }
+
     pub fn with_checkpoints(mut self, checkpoints: Checkpoints) -> Self {
         self.checkpoints = checkpoints;
         self
@@ -1421,6 +1426,9 @@ impl Agent {
             wanted.push((name, kind, prompt));
         }
         let mut said = self.board.create(arguments)?;
+        if self.jobs.is_none() && !wanted.is_empty() {
+            said.push_str("\nNo members can run apart here: give each its job with the task tool instead.");
+        }
         if let Some(jobs) = self.jobs.clone() {
             for (name, kind, prompt) in wanted {
                 let description: String = prompt.chars().take(60).collect();

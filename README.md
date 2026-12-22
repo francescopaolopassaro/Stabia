@@ -11,13 +11,24 @@
 [![Local inference](https://img.shields.io/badge/local-DesireeIA-blue.svg)](https://github.com/francescopaolopassaro/DesireeIA)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
-![Stabia](STABIABOT.jpeg)
+![Stabia in the terminal](docs/images/demo.gif)
 
 [Quick start](#-quick-start) · [Features](#-features) · [Performance](#-performance) · [Commands](#-commands) · [Automate](SCRIPTING.md) · [Contribute](CONTRIBUTING.md)
 
 ⭐ **If Stabia is useful to you, star it: it is how others find it.**
 
 </div>
+
+---
+
+## 📸 A look
+
+| | |
+|---|---|
+| ![Welcome](docs/images/welcome.png) | ![A task done](docs/images/conversation.png) |
+| ![Permissions](docs/images/permissions.png) | ![PrivacyGuard](docs/images/privacy.png) |
+
+<sub>Pictures of the interface with a made-up project; regenerate them with `docs/render.py`.</sub>
 
 ---
 
@@ -137,3 +148,16 @@ Issues and pull requests are welcome — start from [CONTRIBUTING.md](CONTRIBUTI
 ## 📄 License
 
 [MIT](LICENSE) © Francesco Paolo Passaro
+
+---
+
+<div align="center">
+
+![The Stabia mascot](STABIABOT.jpeg)
+
+### Thank you for reading this far 🐝
+
+If Stabia helps you, or you like where it is going, **leave a ⭐ on the repository**.
+It costs a click and it is how others find it. Thank you!
+
+</div>

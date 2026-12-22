@@ -1893,12 +1893,14 @@ mod tests {
     async fn snapshot() {
         let (mut app, _rx) = app();
         // A made-up project: nothing of this machine ends up in the pictures.
-        let rules = Arc::clone(app.policy.rules());
+        let rules = Arc::clone(&app.rules);
         app.policy = Arc::new(PermissionPolicy::new("C:/projects/demo", rules, EditMode::AlwaysAsk));
         app.root = "C:/projects/demo".into();
         app.entries.clear();
         app.provider_name = "Free Router".into();
         app.model = "auto".into();
+        // Switched on for the picture (in a test nothing is written).
+        app.shield.change(|c| c.enabled = true).unwrap();
         let mut terminal = Terminal::new(TestBackend::new(112, 32)).unwrap();
         let mut frames: Vec<serde_json::Value> = Vec::new();
         let start = Instant::now();

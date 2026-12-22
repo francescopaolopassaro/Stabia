@@ -18,7 +18,8 @@ out.mkdir(parents=True, exist_ok=True)
 fonts = Path("C:/Windows/Fonts")
 text_font = ImageFont.truetype(str(fonts / "CascadiaMono.ttf"), 16)
 symbol_font = ImageFont.truetype(str(fonts / "seguisym.ttf"), 14)
-missing = text_font.getmask("\U0010FFFF").getbbox()
+# Shapes and dingbats the text font lacks are drawn with the symbol font.
+SYMBOLS = set("✻◈▣❋◎◔◷▮❯◉⇊◆⇄✦≡✓✗☒☐▶●○✢✳✶✽⏺⎿⏵⏸✉⚠❖■□◇◌")
 
 
 def draw(cells):
@@ -46,8 +47,7 @@ def draw(cells):
         elif symbol == "│":
             pen.line([x + CW // 2, y, x + CW // 2, y + CH], fill=colour)
         elif symbol.strip():
-            has = text_font.getmask(symbol).getbbox() not in (None, missing)
-            pen.text((x, y + 2), symbol, font=text_font if has else symbol_font, fill=colour)
+            pen.text((x, y + 2), symbol, font=symbol_font if symbol in SYMBOLS else text_font, fill=colour)
     return image
 
 

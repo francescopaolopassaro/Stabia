@@ -25,6 +25,7 @@ use stabia_core::permissions::{
 use crate::app::{model_config, provider_for, system_prompt, window_for};
 use stabia_core::llm::catalog::ProviderKind;
 use crate::overrides;
+use stabia_core::agents::background::Jobs;
 use crate::sessions::Store;
 use crate::settings::{self, Settings};
 
@@ -122,6 +123,8 @@ pub(crate) fn build(job: &Headless, gate: Arc<PermissionGate>, sink: Arc<dyn Age
         .with_cognition(Arc::new(Cognition::for_project(&home, &root)))
         .with_decisions(Arc::new(Decisions::open(&home)));
     agent.set_roles(roles);
+    // Background workers and teams work here too.
+    let agent = agent.with_jobs(Jobs::default());
     Ok(overrides::apply(agent))
 }
 
@@ -143,6 +146,14 @@ pub async fn run(job: Headless) -> Result<bool, String> {
         agent.restore(messages);
     }
     let mut result = agent.send(job.prompt.clone(), Default::default()).await.map_err(|e| e.to_string())?;
+    // One task and out: what the workers still owe would be lost.
+    for _ in 0..3 {
+        if agent.workers_running() == 0 {
+            break;
+        }
+        let ask = "Your background workers are still running: use the workers tool with action=wait, then answer.";
+        result = agent.send(ask.to_string(), Default::default()).await.map_err(|e| e.to_string())?;
+    }
     // A required shape the model did not give is asked for twice more.
     for _ in 0..2 {
         if schema.is_none() || agent.structured().is_some() {
