@@ -258,13 +258,65 @@ fn shrink(frame: &mut Frame, app: &App, elapsed: Duration) {
     wasp::render(frame.buffer_mut(), rect, view, Pose { mood: Mood::Idle, ..pose(app) });
 }
 
+/// The colour at `t` of the way from blue, through sky, to yellow.
+fn blend(t: f32) -> Color {
+    const STOPS: [[f32; 3]; 3] = [[59.0, 130.0, 246.0], [125.0, 211.0, 252.0], [250.0, 204.0, 21.0]];
+    let t = t.clamp(0.0, 1.0) * 2.0;
+    let (a, b, t) = if t < 1.0 { (STOPS[0], STOPS[1], t) } else { (STOPS[1], STOPS[2], t - 1.0) };
+    let mix = |i: usize| (a[i] + (b[i] - a[i]) * t) as u8;
+    Color::Rgb(mix(0), mix(1), mix(2))
+}
+
+/// Paints what is already drawn in `area` with that run of colours.
+fn gradient(buffer: &mut ratatui::buffer::Buffer, area: Rect) {
+    for x in area.left()..area.right() {
+        let color = blend(f32::from(x - area.x) / f32::from(area.width.max(2) - 1));
+        for y in area.top()..area.bottom() {
+            if let Some(cell) = buffer.cell_mut((x, y)) {
+                cell.set_fg(color);
+            }
+        }
+    }
+}
+
+/// What an empty conversation shows: the name and what to try.
+fn greeting(frame: &mut Frame, area: Rect) {
+    const TIPS: [(&str, &str); 4] = [
+        ("Ask", "explain this project · fix the failing test · add a feature"),
+        ("/", "every command, with completion"),
+        ("⇧Tab", "ask → accept edits → plan → auto"),
+        ("F2", "panels: tokens, tasks, swarm, privacy, models…"),
+    ];
+    let big = area.width >= 40 && area.height >= 12;
+    let height = if big { 11 } else { TIPS.len() as u16 };
+    let top = area.y + area.height.saturating_sub(height) / 2;
+    let mut y = top;
+    if big {
+        y += name(frame, area, y) + 1;
+        let line = Line::styled("your coding agent, on your terms", style(MUTED).add_modifier(Modifier::ITALIC));
+        frame.render_widget(Paragraph::new(line).centered(), Rect::new(area.x, y, area.width, 1).intersection(area));
+        y += 2;
+    }
+    let widest = TIPS.iter().map(|t| t.1.chars().count()).max().unwrap_or(0) as u16 + 8;
+    let left = area.x + area.width.saturating_sub(widest) / 2;
+    for (key, what) in TIPS {
+        let line = Line::from(vec![
+            Span::styled(format!("{key:>5}  "), style(YELLOW).add_modifier(Modifier::BOLD)),
+            Span::styled(what, style(MUTED)),
+        ]);
+        frame.render_widget(Paragraph::new(line), Rect::new(left, y, widest, 1).intersection(area));
+        y += 1;
+    }
+}
+
 /// The two lines beside the wasp: who answers, and where.
 fn header(frame: &mut Frame, app: &App, area: Rect) {
-    let outline = Block::bordered().border_type(BorderType::Rounded).border_style(style(BLUE));
+    let outline = Block::bordered().border_type(BorderType::Rounded);
     let framed = area.height >= 4;
     let inner = if framed { outline.inner(area) } else { area };
     if framed {
         frame.render_widget(outline, area);
+        gradient(frame.buffer_mut(), area);
     }
     let white = Style::new().fg(Color::White).add_modifier(Modifier::BOLD);
     let (word, color) = match mood(app) {
@@ -353,7 +405,7 @@ fn keys_bar(frame: &mut Frame, app: &mut App, area: Rect) {
         x += width;
     };
     for (n, label) in KEYS {
-        let look = Style::new().fg(Color::White).bg(Color::Rgb(30, 58, 110));
+        let look = Style::new().fg(Color::Rgb(170, 182, 204));
         put(frame, app, &format!("F{n}"), label, look, Action::Key(n));
     }
     for (label, on, action) in guards {
@@ -556,7 +608,7 @@ fn composer(frame: &mut Frame, app: &App, area: Rect) {
     if inner.width < 6 || inner.height == 0 {
         return;
     }
-    frame.render_widget(Paragraph::new(Line::styled(" > ", style(YELLOW))), inner);
+    frame.render_widget(Paragraph::new(Line::styled(" ❯ ", style(YELLOW).add_modifier(Modifier::BOLD))), inner);
     inner.x += 3;
     inner.width -= 3;
     let width = usize::from(inner.width - 1);
@@ -590,6 +642,10 @@ fn composer(frame: &mut Frame, app: &App, area: Rect) {
     let first = row.saturating_sub(usize::from(inner.height) - 1);
     let shown: Vec<Line> = cut(&all).into_iter().skip(first).map(Line::from).collect();
     frame.render_widget(Paragraph::new(shown), inner);
+    if app.input.text.is_empty() && app.mode == Mode::Chat {
+        let hint = if app.busy() { "Add something while it works…" } else { "Ask Stabia anything…  / for commands" };
+        frame.render_widget(Paragraph::new(Line::styled(hint, style(Color::Rgb(90, 100, 120)))), inner);
+    }
     if app.asks.is_empty() {
         frame.set_cursor_position(Position::new(inner.x + column as u16, inner.y + (row - first) as u16));
     }
@@ -606,7 +662,8 @@ fn interface(frame: &mut Frame, app: &mut App, with_avatar: bool) {
     let beside = Rect { x: area.x + left, width: area.width - left, ..area };
     let title = if area.height >= 16 { 4 } else { 2 };
     let chips = dock::menu_height(app, beside.width).min(area.height / 4);
-    let head = corner.map_or(0, |c| c.height).max(title + chips);
+    // A row of air under the top, when there is room for it.
+    let head = corner.map_or(0, |c| c.height).max(title + chips) + u16::from(area.height >= 24);
     header(frame, app, Rect { height: title.min(area.height), ..beside });
     dock::menu(frame, app, Rect { y: beside.y + title, height: chips, ..beside }.intersection(area));
     if let Some(corner) = corner.filter(|_| with_avatar) {
@@ -632,6 +689,9 @@ fn interface(frame: &mut Frame, app: &mut App, with_avatar: bool) {
     app.scroll = app.scroll.min(most);
     let shown: Vec<Line> = lines.into_iter().skip(most - app.scroll).take(usize::from(middle.height)).collect();
     frame.render_widget(Paragraph::new(shown), middle);
+    if app.entries.iter().all(|e| matches!(e, Entry::Info(_) | Entry::Notice(_))) && !app.dock_shown {
+        greeting(frame, middle);
+    }
     // An open panel takes the whole room of the conversation.
     if app.dock_shown {
         dock::draw(frame, app, middle);

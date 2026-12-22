@@ -1886,12 +1886,94 @@ mod tests {
         terminal.backend().buffer().content.iter().map(|c| c.symbol()).collect()
     }
 
+    /// The pictures of the README: `STABIA_SNAPSHOT=file.json cargo test -p stabia-ui snapshot -- --ignored`,
+    /// then `python docs/render.py file.json docs/images`.
+    #[tokio::test]
+    #[ignore = "writes pictures of the screen"]
+    async fn snapshot() {
+        let (mut app, _rx) = app();
+        // A made-up project: nothing of this machine ends up in the pictures.
+        let rules = Arc::clone(app.policy.rules());
+        app.policy = Arc::new(PermissionPolicy::new("C:/projects/demo", rules, EditMode::AlwaysAsk));
+        app.root = "C:/projects/demo".into();
+        app.entries.clear();
+        app.provider_name = "Free Router".into();
+        app.model = "auto".into();
+        let mut terminal = Terminal::new(TestBackend::new(112, 32)).unwrap();
+        let mut frames: Vec<serde_json::Value> = Vec::new();
+        let start = Instant::now();
+        let mut shoot = |app: &mut App, name: &str, hold: u64, frames: &mut Vec<serde_json::Value>| {
+            // The wasp moves with the time the program has run.
+            app.started = start - Duration::from_millis(frames.len() as u64 * 90);
+            terminal.draw(|f| view::draw(f, app)).unwrap();
+            let color = |c: ratatui::style::Color| match c {
+                ratatui::style::Color::Rgb(r, g, b) => Some([r, g, b]),
+                ratatui::style::Color::White => Some([255, 255, 255]),
+                ratatui::style::Color::Black => Some([0, 0, 0]),
+                _ => None,
+            };
+            let cells: Vec<_> = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|c| serde_json::json!([c.symbol(), color(c.fg), color(c.bg)]))
+                .collect();
+            frames.push(serde_json::json!({"name": name, "ms": hold, "cells": cells}));
+        };
+
+        for ms in (0..3000).step_by(150) {
+            app.intro = Some(Instant::now() - Duration::from_millis(ms));
+            shoot(&mut app, "", 150, &mut frames);
+        }
+        app.intro = None;
+        shoot(&mut app, "welcome", 1600, &mut frames);
+        let asked = "fix the failing test in add";
+        for n in (3..=asked.len()).step_by(3) {
+            app.input.text = asked[..n].into();
+            app.input.cursor = n;
+            shoot(&mut app, "", 90, &mut frames);
+        }
+        app.input.take(false);
+        app.entries.push(Entry::User(asked.into()));
+        let tool = |title: &str, output: &str, diff: &[&str]| Entry::Tool {
+            id: title.into(),
+            name: "tool".into(),
+            title: title.into(),
+            ok: Some(true),
+            output: output.into(),
+            diff: diff.iter().map(|d| d.to_string()).collect(),
+        };
+        app.entries.push(tool("Read(src/math.py)", "12 lines", &[]));
+        shoot(&mut app, "", 700, &mut frames);
+        app.entries.push(tool("Edit(src/math.py)", "", &["-    return a - b", "+    return a + b"]));
+        shoot(&mut app, "", 900, &mut frames);
+        app.entries.push(tool("Shell(pytest -q)", "4 passed in 0.21s", &[]));
+        app.entries.push(Entry::Assistant(
+            "`add` was subtracting. I changed it to `a + b`; the **4 tests pass**.".into(),
+        ));
+        app.tokens = (6120, 184);
+        shoot(&mut app, "conversation", 2600, &mut frames);
+        for (tab, name) in [(Tab::Permissions, "permissions"), (Tab::Privacy, "privacy"), (Tab::Tokens, "")] {
+            app.dock_tab = tab;
+            app.dock_shown = true;
+            shoot(&mut app, name, 1600, &mut frames);
+        }
+        app.dock_shown = false;
+        for (mode, name) in [(EditMode::AcceptEdits, ""), (EditMode::Plan, "plan"), (EditMode::Auto, "")] {
+            app.policy.set_edits(mode);
+            shoot(&mut app, name, 900, &mut frames);
+        }
+        let file = std::env::var("STABIA_SNAPSHOT").expect("set STABIA_SNAPSHOT");
+        std::fs::write(file, serde_json::json!({"width": 112, "frames": frames}).to_string()).unwrap();
+    }
+
     fn press(app: &mut App, code: KeyCode) {
         app.key(KeyEvent::new(code, KeyModifiers::NONE));
     }
 
     #[tokio::test]
-    async fn the_entrance_fills_the_screen_then_leaves_the_wasp_top_right() {
+    async fn the_entrance_fills_the_screen_then_leaves_the_wasp_top_left() {
         let (mut app, _rx) = app();
         for (w, h) in [(20, 6), (60, 18), (120, 40)] {
             for ms in [0, 1200, 2500, 2900] {
@@ -1913,8 +1995,8 @@ mod tests {
         terminal.draw(|f| view::draw(f, &mut app)).unwrap();
         let buffer = terminal.backend().buffer();
         let painted = |x: u16, y: u16| matches!(buffer[(x, y)].symbol(), "▀" | "▄");
-        assert!((95..120).any(|x| painted(x, 5)), "the avatar is on the right");
-        assert!((0..60).all(|x| !painted(x, 5)));
+        assert!((0..16).any(|x| painted(x, 3)), "the avatar is on the left");
+        assert!((100..120).all(|x| !painted(x, 3)));
     }
 
     #[tokio::test]

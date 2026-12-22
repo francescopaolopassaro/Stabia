@@ -89,7 +89,7 @@ impl Tab {
         match self {
             Tab::Agent => "✻",
             Tab::Permissions => "◈",
-            Tab::Tasks => "☑",
+            Tab::Tasks => "▣",
             Tab::Swarm => "❋",
             Tab::Bots => "◎",
             Tab::Tpm => "◔",
@@ -101,7 +101,7 @@ impl Tab {
             Tab::Compress => "⇊",
             Tab::Models => "◆",
             Tab::Router => "⇄",
-            Tab::System => "⚙",
+            Tab::System => "✦",
             Tab::Log => "≡",
         }
     }
@@ -660,6 +660,9 @@ fn fill(page: &mut Page, app: &App) {
     }
 }
 
+/// Rows of buttons are one apart, so that they do not read as a block.
+const ROW_STEP: u16 = 2;
+
 /// The buttons of the menu, flowed into rows of `width`.
 fn chips(app: &App, width: u16) -> Vec<(Tab, String, u16, u16)> {
     let (mut x, mut y) = (0u16, 0u16);
@@ -689,12 +692,13 @@ fn chips(app: &App, width: u16) -> Vec<(Tab, String, u16, u16)> {
 
 /// The rows the menu takes at this width.
 pub(crate) fn menu_height(app: &App, width: u16) -> u16 {
-    chips(app, width).last().map_or(0, |c| c.3 + 1)
+    chips(app, width).last().map_or(0, |c| c.3 * ROW_STEP + 1)
 }
 
 /// The panels as buttons under the header: a click opens one, a second click closes it.
 pub(crate) fn menu(frame: &mut Frame, app: &mut App, area: Rect) {
     for (tab, text, x, y) in chips(app, area.width) {
+        let y = y * ROW_STEP;
         if y >= area.height {
             break;
         }
