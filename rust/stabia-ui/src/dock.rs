@@ -35,6 +35,9 @@ pub(crate) enum Tab {
     Watchdog,
     Tokens,
     Changes,
+    Git,
+    Files,
+    Sessions,
     Shell,
     Privacy,
     Compress,
@@ -45,7 +48,7 @@ pub(crate) enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 16] = [
+    pub const ALL: [Tab; 19] = [
         Tab::Agent,
         Tab::Permissions,
         Tab::Tasks,
@@ -55,6 +58,9 @@ impl Tab {
         Tab::Watchdog,
         Tab::Tokens,
         Tab::Changes,
+        Tab::Git,
+        Tab::Files,
+        Tab::Sessions,
         Tab::Shell,
         Tab::Privacy,
         Tab::Compress,
@@ -75,6 +81,9 @@ impl Tab {
             Tab::Watchdog => "Watchdog",
             Tab::Tokens => "Tokens",
             Tab::Changes => "Changes",
+            Tab::Git => "Git",
+            Tab::Files => "Files",
+            Tab::Sessions => "Sessions",
             Tab::Shell => "Shell",
             Tab::Privacy => "Privacy",
             Tab::Compress => "Compress",
@@ -96,6 +105,9 @@ impl Tab {
             Tab::Watchdog => "◷",
             Tab::Tokens => "▮",
             Tab::Changes => "±",
+            Tab::Git => "⎇",
+            Tab::Files => "▤",
+            Tab::Sessions => "❐",
             Tab::Shell => "❯",
             Tab::Privacy => "◉",
             Tab::Compress => "⇊",
@@ -247,16 +259,38 @@ pub(crate) fn refresh(app: &mut App) {
         }
         let pid = Pid::from_u32(std::process::id());
         system.refresh_memory();
+        // Every process is looked at only while commands of ours are running.
+        let busy = app.chats.iter().any(|c| c.shells.running() > 0);
+        let mine = [pid];
         system.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[pid]),
+            if busy { ProcessesToUpdate::All } else { ProcessesToUpdate::Some(&mine) },
             true,
             ProcessRefreshKind::nothing().with_memory().with_cpu(),
         );
         let gib = |b: u64| format!("{:.1} GB", b as f64 / 1_073_741_824.0);
         let (memory, cpu) = system.process(pid).map_or((0, 0.0), |p| (p.memory(), p.cpu_usage()));
         readings.memory = system.used_memory() as f64 / system.total_memory().max(1) as f64;
+        let mut inside = std::collections::HashSet::from([pid]);
+        let (mut child_memory, mut child_cpu) = (0, 0.0);
+        while busy {
+            let found: Vec<_> = system
+                .processes()
+                .iter()
+                .filter(|(id, p)| !inside.contains(id) && p.parent().is_some_and(|parent| inside.contains(&parent)))
+                .map(|(id, p)| (*id, p.memory(), p.cpu_usage()))
+                .collect();
+            if found.is_empty() {
+                break;
+            }
+            for (id, memory, cpu) in found {
+                inside.insert(id);
+                child_memory += memory;
+                child_cpu += cpu;
+            }
+        }
         readings.system = vec![
             ("stabia".into(), format!("{:.0} MB · {cpu:.0}% CPU", memory as f64 / 1_048_576.0)),
+            ("commands".into(), if busy { format!("{:.0} MB · {child_cpu:.0}% CPU", child_memory as f64 / 1_048_576.0) } else { "none running".into() }),
             ("memory".into(), format!("{} of {}", gib(system.used_memory()), gib(system.total_memory()))),
             ("cpus".into(), std::thread::available_parallelism().map_or(0, |n| n.get()).to_string()),
             ("os".into(), format!("{} {}", std::env::consts::OS, std::env::consts::ARCH)),
@@ -476,6 +510,70 @@ fn compress(page: &mut Page, app: &App) {
     page.note("compression.json · /squeeze reload");
 }
 
+/// The project's tree: a click opens a folder, or a file in the editor.
+fn explorer(page: &mut Page, app: &App) {
+    page.button("▤", SKY, "open the editor (/edit)", Action::FilesPanel);
+    page.gap();
+    for entry in crate::files::tree::list(&app.root, &app.files.open) {
+        let (mark, colour) = match entry.folder {
+            Some(_) => ("", YELLOW),
+            None => ("", Color::Reset),
+        };
+        let action = match entry.folder {
+            Some(_) => Action::Folder(entry.path.clone()),
+            None => Action::OpenFile(entry.path.clone()),
+        };
+        page.button(mark, colour, &entry.text(), action);
+    }
+}
+
+/// The open tabs, each with what it is doing; a click brings one forward.
+fn sessions(page: &mut Page, app: &App) {
+    page.head(&format!("Sessions ({})", app.chats.len()));
+    for (i, chat) in app.chats.iter().enumerate() {
+        let waiting = app.asks.iter().any(|a| a.chat == chat.id) || app.questions.iter().any(|q| q.chat == chat.id);
+        let (mark, colour, state) = if waiting {
+            ("?", YELLOW, "waiting for you")
+        } else if chat.agent.is_none() {
+            ("●", GREEN, "working")
+        } else {
+            ("○", MUTED, "idle")
+        };
+        let here = if i == app.active { "▸ " } else { "  " };
+        let title = if chat.title.is_empty() { "new conversation" } else { &chat.title };
+        page.button(mark, colour, &format!("{here}{title} · {state}"), Action::Chat(i));
+        page.note(&format!("     {} · {} tokens", chat.model, chat.tokens.0 + chat.tokens.1));
+    }
+}
+
+/// Where the repository stands, as last read when the panel was opened.
+fn git(page: &mut Page, app: &App) {
+    match &app.git_summary {
+        Some(status) => {
+            page.head(&format!("⎇ {}", status.branch));
+            if let Some(upstream) = &status.upstream {
+                page.pair("follows", format!("{upstream} ↑{} ↓{}", status.ahead, status.behind), Color::Reset);
+            }
+            page.gap();
+            page.head(&format!("Changes ({})", status.changes.len()));
+            for change in status.changes.iter().take(20) {
+                let colour = match change.mark {
+                    '!' | 'D' => RED,
+                    '?' | 'A' => GREEN,
+                    _ => YELLOW,
+                };
+                page.marked(&change.mark.to_string(), colour, &change.path);
+            }
+            if status.changes.is_empty() {
+                page.note("the working tree is clean");
+            }
+        }
+        None => page.note("not a git repository"),
+    }
+    page.gap();
+    page.button("⎇", SKY, "open the git panel (/git)", Action::GitPanel);
+}
+
 fn fill(page: &mut Page, app: &App) {
     let stats = &app.stats;
     match app.dock_tab {
@@ -483,6 +581,9 @@ fn fill(page: &mut Page, app: &App) {
         Tab::Permissions => permissions(page, app),
         Tab::Privacy => privacy(page, app),
         Tab::Compress => compress(page, app),
+        Tab::Git => git(page, app),
+        Tab::Files => explorer(page, app),
+        Tab::Sessions => sessions(page, app),
         Tab::Tokens => {
             let part = if stats.window == 0 { 0.0 } else { stats.prompt as f64 / stats.window as f64 };
             page.head("Context window");

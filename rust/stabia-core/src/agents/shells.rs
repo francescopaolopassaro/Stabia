@@ -36,6 +36,16 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+struct StopOnDrop(Option<tokio::sync::watch::Sender<bool>>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        if let Some(stop) = &self.0 {
+            let _ = stop.send(true);
+        }
+    }
+}
+
 async fn collect(stream: impl AsyncRead + Unpin, output: Arc<Mutex<Output>>) {
     let mut reader = BufReader::new(stream);
     let mut line = Vec::new();
@@ -104,6 +114,51 @@ impl Shells {
         let id = all.iter().map(|s| s.id).max().unwrap_or(0) + 1;
         all.push(Shell { id, command: command.to_string(), output, stop });
         Ok(format!("started as {id}; follow it with action=monitor id={id}"))
+    }
+
+    /// A command in the foreground, that goes on by itself when `release` is notified.
+    pub(crate) async fn run_movable(&self, command: &str, root: &std::path::Path, folder: &std::path::Path, limit: Duration, release: &tokio::sync::Notify) -> (bool, String) {
+        let released = release.notified();
+        tokio::pin!(released);
+        released.as_mut().enable();
+        if let Err(e) = self.start(command, root, folder) {
+            return (false, e);
+        }
+        let (id, output, stop) = {
+            let all = lock(&self.0);
+            let Some(shell) = all.last() else { return (false, "the command did not start".into()) };
+            (shell.id, Arc::clone(&shell.output), shell.stop.clone())
+        };
+        // A turn that is stopped takes the command with it.
+        let mut guard = StopOnDrop(Some(stop));
+        let started = Instant::now();
+        loop {
+            let ended = {
+                let out = lock(&output);
+                out.ended.clone().map(|how| (how, out.lines.join("\n"), out.dropped))
+            };
+            if let Some((how, mut text, dropped)) = ended {
+                guard.0 = None;
+                lock(&self.0).retain(|s| s.id != id);
+                if dropped > 0 {
+                    text = format!("[{dropped} earlier lines not kept]\n{text}");
+                }
+                let code = how.trim_start_matches("ended: ");
+                return (code.ends_with(": 0"), format!("{text}\n[{code}]"));
+            }
+            if started.elapsed() >= limit {
+                let text = lock(&output).lines.join("\n");
+                return (false, format!("{text}\n[timed out after {} s and was stopped]", limit.as_secs()));
+            }
+            tokio::select! {
+                () = &mut released => {
+                    guard.0 = None;
+                    let text = lock(&output).lines.join("\n");
+                    return (true, format!("{text}\n[moved to the background as {id}: follow it with the background tool, action=monitor id={id}]"));
+                }
+                () = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+        }
     }
 
     fn output(&self, id: usize) -> Result<Arc<Mutex<Output>>, String> {

@@ -21,4 +21,4 @@ pub mod plugins;
 #[cfg(test)]
 mod tests;
 
-pub use agent::{Agent, AgentEvent, AgentSink, Inbox, ModelByName, SendOutcome, SendResult, CUT_OFF_MARKER};
+pub use agent::{Advisor, Agent, AgentEvent, AgentSink, Inbox, ModelByName, SendOutcome, SendResult, CUT_OFF_MARKER};

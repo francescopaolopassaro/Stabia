@@ -128,6 +128,13 @@ pub(crate) fn build(job: &Headless, gate: Arc<PermissionGate>, sink: Arc<dyn Age
             Some(Arc::new(Guarded::new(masked, Arc::clone(&guard), false)) as Arc<dyn LlmProvider>)
         }))
         .with_probe(model_config(&chosen, job.model.as_deref(), job.base_url.as_deref(), &saved).ok())
+        .with_advisor(saved.advisor.as_ref().and_then(|settings| {
+            crate::app::advisor(settings, |name| {
+                let provider = provider_for(name, None, None, &router, &saved).ok()?;
+                let masked = Arc::new(Shielded::new(Arc::from(provider), Arc::clone(&shield)));
+                Some(Arc::new(Guarded::new(masked, Arc::clone(&guard), false)) as Arc<dyn LlmProvider>)
+            })
+        }))
         .with_hooks(crate::parity::hooks_for(&home, &root, trusted).0?)
         .with_hook_models(crate::app::hook_models(&router, &saved))
         .with_memory(stabia_core::agents::memory::Memory::new(&home, &root))

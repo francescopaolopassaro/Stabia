@@ -781,6 +781,10 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         let area = frame.area();
         crate::git::draw(frame, panel, area);
     }
+    if app.files.shown {
+        let area = frame.area();
+        crate::files::draw(frame, &mut app.files, area);
+    }
     if let Some(panel) = &app.router_panel {
         panel.draw(frame, &app.router);
     }

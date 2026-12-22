@@ -81,6 +81,7 @@ pub const MENU: &[(&str, &str)] = &[
     ("/reload-plugins", "plugins again, in a new tab"),
     ("/allow", "allow in advance"),
     ("/open", "open a file or folder"),
+    ("/edit", "the files panel: tree, tabs and editor"),
     ("/ide", "open in your editor"),
     ("/config", "where the settings are"),
     ("/doctor", "check that all is well"),
@@ -88,6 +89,7 @@ pub const MENU: &[(&str, &str)] = &[
     ("/output-style", "how answers are written"),
     ("/statusline", "what the bottom line shows"),
     ("/reviewer", "a model that can refuse actions in auto mode"),
+    ("/advisor", "a second model that comments on the work"),
     ("/autocompact", "when to summarise by itself"),
     ("/magicdocs", "living documents"),
     ("/workflows", "your saved workflows"),
@@ -277,8 +279,7 @@ pub(crate) fn run(app: &mut App, line: &str) {
         "/wasp" => app.replay_intro(),
         "/dock" => match Tab::ALL.into_iter().find(|t| t.name().eq_ignore_ascii_case(&first)) {
             Some(tab) => {
-                app.dock_tab = tab;
-                app.dock_shown = true;
+                app.act(crate::app::Action::Dock(tab));
             }
             None if first == "off" => app.dock_shown = false,
             None => {

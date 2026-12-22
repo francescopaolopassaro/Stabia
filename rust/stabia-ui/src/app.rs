@@ -145,6 +145,10 @@ pub(crate) enum Action {
     Terse,
     Code,
     Compact,
+    GitPanel,
+    FilesPanel,
+    OpenFile(PathBuf),
+    Folder(PathBuf),
     Model(String),
 }
 
@@ -323,6 +327,8 @@ impl Approver for Asker {
 /// One tab.
 pub(crate) struct Chat {
     pub id: u64,
+    /// Notified by Ctrl+B: what runs in the foreground goes on in the background.
+    pub release: Arc<tokio::sync::Notify>,
     /// `None` while a turn is running: the agent is with its task.
     pub agent: Option<Box<Agent>>,
     pub policy: Arc<PermissionPolicy>,
@@ -564,6 +570,10 @@ pub(crate) struct App {
     pub shell_requested: bool,
     /// A file shown over the conversation; Esc closes it.
     pub viewer: Option<crate::parity::Viewer>,
+    /// The tree, the files open in tabs and their editor.
+    pub files: crate::files::Files,
+    /// The repository as the git dock shows it, read when the dock is opened.
+    pub git_summary: Option<crate::git::repo::Status>,
     /// The git panel, over everything; Esc closes it.
     pub git: Option<crate::git::Panel>,
     /// The Free Router's keys, over everything; Esc closes it.
@@ -635,6 +645,23 @@ pub(crate) fn window_for(provider: &str, router: &FreeRouter) -> u64 {
     } else {
         DEFAULT_WINDOW
     }
+}
+
+/// The advisor of the settings, its providers built by `provider`.
+pub(crate) fn advisor(
+    settings: &crate::settings::AdvisorSettings,
+    provider: impl Fn(&str) -> Option<Arc<dyn LlmProvider>>,
+) -> Option<stabia_core::agents::Advisor> {
+    Some(stabia_core::agents::Advisor {
+        provider: provider(&settings.provider)?,
+        security: settings.security.as_deref().and_then(&provider),
+        before_plan: settings.before_plan,
+        before_done: settings.before_done,
+        same_error: settings.same_error,
+        critical: settings.critical.clone(),
+        most: settings.most,
+        done_rounds: settings.done_rounds,
+    })
 }
 
 /// The saved providers, for the hooks that name one as their model.
@@ -738,6 +765,7 @@ impl App {
     fn chat(&mut self, provider_id: &str, provider: Arc<dyn LlmProvider>) -> Chat {
         self.next_id += 1;
         let id = self.next_id;
+        let release = Arc::new(tokio::sync::Notify::new());
         let edits = self.rules.edit_mode(&self.root).unwrap_or_default();
         let (_, _, posix) = shell_program();
         let policy = Arc::new(
@@ -800,6 +828,13 @@ impl App {
             Some(Arc::from(self.wrapped(name, provider)))
         }))
         .with_probe(model_config(provider_id, Some(&model), None, &self.settings).ok())
+        .with_advisor(self.settings.advisor.as_ref().and_then(|settings| {
+            advisor(settings, |name| {
+                let provider = provider_for(name, None, None, &self.router, &self.settings).ok()?;
+                Some(Arc::from(self.wrapped(name, provider)))
+            })
+        }))
+        .with_release(Arc::clone(&release))
         .with_host(Arc::new(Asker(id, self.tx.clone())))
         .with_hooks(hooks.unwrap_or_default())
         .with_hook_models(hook_models(&self.router, &self.settings))
@@ -826,6 +861,7 @@ impl App {
             agent: Some(Box::new(agent)),
             policy,
             entries: Vec::new(),
+            release,
             cancel: None,
             scroll: 0,
             provider_name,
@@ -1389,6 +1425,9 @@ impl App {
         let kept = |result: Result<(), String>| result.err();
         let problem = match action {
             Action::Dock(tab) => {
+                if tab == Tab::Git {
+                    self.read_git();
+                }
                 self.dock_tab = tab;
                 self.dock_shown = true;
                 self.dock_row = 0;
@@ -1441,6 +1480,22 @@ impl App {
                     CodeMode::Skeleton => CodeMode::Off,
                 }
             })),
+            Action::FilesPanel => {
+                self.open_files(None);
+                None
+            }
+            Action::OpenFile(file) => {
+                self.open_files(Some(&file));
+                None
+            }
+            Action::Folder(folder) => {
+                self.files.toggle(&folder);
+                None
+            }
+            Action::GitPanel => {
+                self.open_git();
+                None
+            }
             Action::Compact => {
                 self.compact("");
                 None
@@ -1511,6 +1566,24 @@ impl App {
         true
     }
 
+    /// The files panel on the folder of the tab in front.
+    pub fn open_files(&mut self, file: Option<&std::path::Path>) {
+        self.dock_shown = false;
+        self.dock_focus = false;
+        let root = self.root.clone();
+        self.files.show(&root, file);
+    }
+
+    fn files_key(&mut self, key: KeyEvent) {
+        if let crate::files::Outcome::Mention(mention) = self.files.key(key) {
+            self.input.insert(&mention);
+        }
+    }
+
+    pub fn read_git(&mut self) {
+        self.git_summary = crate::git::repo::status(&self.root).ok();
+    }
+
     /// The git panel over the conversation, read from the folder of the tab in front.
     pub fn open_git(&mut self) {
         self.dock_shown = false;
@@ -1523,7 +1596,10 @@ impl App {
         let Some(panel) = self.git.as_mut() else { return };
         match panel.key(key) {
             Outcome::Stay => {}
-            Outcome::Close => self.git = None,
+            Outcome::Close => {
+                self.git = None;
+                self.read_git();
+            }
             Outcome::Network(command) => {
                 let (tx, root) = (self.tx.clone(), panel.root.clone());
                 std::thread::spawn(move || {
@@ -1545,6 +1621,9 @@ impl App {
     fn click(&mut self, mouse: MouseEvent) {
         if let (Some(panel), true) = (self.git.as_mut(), self.asks.is_empty() && self.intro.is_none()) {
             return panel.mouse(mouse);
+        }
+        if self.files.shown && self.asks.is_empty() && self.intro.is_none() {
+            return self.files.mouse(mouse);
         }
         match mouse.kind {
             MouseEventKind::ScrollUp => self.scroll += 3,
@@ -1798,6 +1877,9 @@ impl App {
         if self.git.is_some() {
             return self.git_key(key);
         }
+        if self.files.shown {
+            return self.files_key(key);
+        }
         if let Some(viewer) = self.viewer.as_mut() {
             let last = viewer.lines.len().saturating_sub(1);
             match key.code {
@@ -1830,6 +1912,10 @@ impl App {
             }
             KeyCode::Esc if self.dock_shown && !self.working => self.dock_shown = false,
             KeyCode::Esc => self.stop(),
+            KeyCode::Char('b') if key.modifiers.contains(KeyModifiers::CONTROL) && self.working => {
+                self.release.notify_waiters();
+                self.info("Sent to the background: the agent goes on without waiting.");
+            }
             KeyCode::BackTab => self.cycle_mode(),
             KeyCode::Char('v') if key.modifiers.contains(KeyModifiers::ALT) && !cfg!(test) => {
                 match crate::clipboard::save_image(&settings::home().join("pasted")) {
@@ -1855,6 +1941,7 @@ impl App {
         match event {
             Event::Key(key) => self.key(key),
             Event::Mouse(mouse) => self.click(mouse),
+            Event::Paste(text) if self.asks.is_empty() && self.intro.is_none() && self.files.shown => self.files.paste(&text),
             Event::Paste(text) if self.asks.is_empty() && self.intro.is_none() => {
                 self.input.paste(&text);
             }
@@ -1915,6 +2002,8 @@ impl App {
             shell_requested: false,
             viewer: None,
             git: None,
+            git_summary: None,
+            files: Default::default(),
             router_panel: None,
             status_command: Default::default(),
             working: false,

@@ -27,6 +27,10 @@ pub(crate) fn run(app: &mut App, command: &str, rest: &[&str], argument: &str) -
         "/rewind" | "/revert" => rewind(app),
         "/next" => next(app),
         "/open" => open(app, argument),
+        "/edit" => {
+            let file = argument.trim().trim_start_matches('@').trim_matches('"');
+            app.open_files((!file.is_empty()).then(|| std::path::Path::new(file)));
+        }
         "/ide" => ide(app, rest),
         "/config" | "/setup" | "/settings" => config(app),
         "/keybindings" => app.info(KEYS),
@@ -65,6 +69,7 @@ pub(crate) fn run(app: &mut App, command: &str, rest: &[&str], argument: &str) -
         "/branch" => branch(app),
         "/statusline" => status_line(app, argument),
         "/reviewer" => reviewer(app, argument),
+        "/advisor" => advisor(app, argument),
         "/cd" => change_folder(app, argument),
         "/autocompact" => auto_compact(app, rest),
         "/background" => {
@@ -800,6 +805,54 @@ fn reviewer(app: &mut App, name: &str) {
             change(app, &settings::home(), |s| s.reviewer = Some(chosen), said);
         }
     }
+}
+
+fn advisor(app: &mut App, argument: &str) {
+    const HOW: &str = "/advisor PROVIDER · off · security PROVIDER|off · files PART,PART|off · plan|done|errors on|off";
+    let current = app.settings.advisor.clone();
+    let words: Vec<&str> = argument.split_whitespace().collect();
+    let known = |app: &App, name: &str| crate::app::model_config(name, None, None, &app.settings).map(drop);
+    let mut next = current.clone().unwrap_or_default();
+    let on = |word: &str| word == "on";
+    match (words.as_slice(), current.is_some()) {
+        ([], _) => {
+            let said = match current {
+                Some(a) => format!(
+                    "Advisor: {} · plan {} · done {} · errors {} · critical files: {}{}",
+                    a.provider,
+                    if a.before_plan { "on" } else { "off" },
+                    if a.before_done { "on" } else { "off" },
+                    if a.same_error { "on" } else { "off" },
+                    if a.critical.is_empty() { "none".into() } else { a.critical.join(", ") },
+                    a.security.map(|s| format!(" · security: {s}")).unwrap_or_default(),
+                ),
+                None => "Advisor: off".into(),
+            };
+            return app.info(format!("{said}\nA second model that comments on the work; it never refuses anything.\n{HOW}"));
+        }
+        (["off"], _) => {
+            return change(app, &settings::home(), |s| s.advisor = None, "Advisor off. It applies to new tabs and after /clear.".into());
+        }
+        (["security", "off"], true) => next.security = None,
+        (["security", name], true) => match known(app, name) {
+            Ok(()) => next.security = Some(name.to_string()),
+            Err(e) => return app.error(e),
+        },
+        (["files", "off"], true) => next.critical.clear(),
+        (["files", parts @ ..], true) if !parts.is_empty() => {
+            next.critical = parts.join(",").split(',').filter(|p| !p.is_empty()).map(str::to_string).collect();
+        }
+        (["plan", word @ ("on" | "off")], true) => next.before_plan = on(word),
+        (["done", word @ ("on" | "off")], true) => next.before_done = on(word),
+        (["errors", word @ ("on" | "off")], true) => next.same_error = on(word),
+        ([name], _) => match known(app, name) {
+            Ok(()) => next.provider = name.to_string(),
+            Err(e) => return app.error(e),
+        },
+        _ => return app.error(format!("{HOW} (choose a provider first)")),
+    }
+    let said = format!("Advisor {}: it applies to new tabs and after /clear.", next.provider);
+    change(app, &settings::home(), |s| s.advisor = Some(next), said);
 }
 
 fn status_line(app: &mut App, template: &str) {

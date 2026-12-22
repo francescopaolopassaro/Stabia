@@ -23,6 +23,7 @@ mod orchestra;
 mod parity;
 mod paths;
 mod git;
+mod files;
 mod cli;
 mod local;
 mod market;

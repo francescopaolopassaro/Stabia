@@ -45,6 +45,11 @@ pub const CUT_OFF_MARKER: &str = "\n\n[reply cut off at the output limit]";
 
 /// Compacted when the last request filled this part of the window.
 const COMPACT_AT: f64 = 0.8;
+#[path = "release.rs"]
+mod release;
+#[path = "advisor.rs"]
+mod advisor;
+pub use advisor::Advisor;
 #[path = "revival.rs"]
 pub(super) mod revival;
 #[path = "isolated.rs"]
@@ -250,6 +255,10 @@ pub struct Agent {
     /// A hook asked for the turn to end.
     /// The files the model has seen, as they were then.
     /// Background jobs of a resumed conversation, to start again.
+    advisor: Option<advisor::Advisor>,
+    advice: std::sync::Mutex<advisor::Turn>,
+    /// Notified to move what runs in the foreground to the background.
+    release: Option<Arc<tokio::sync::Notify>>,
     unfinished: Vec<revival::Unfinished>,
     seen: std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, (std::time::SystemTime, u64)>>,
     halted: std::sync::Mutex<Option<String>>,
@@ -426,6 +435,9 @@ impl Agent {
             start: Some("startup"),
             heard_model: None,
             kind: None,
+            advisor: None,
+            advice: Default::default(),
+            release: None,
             unfinished: Vec::new(),
             seen: Default::default(),
             halted: std::sync::Mutex::new(None),
@@ -1085,6 +1097,7 @@ impl Agent {
             }
         };
         self.revive().await;
+        self.advisor_reset();
         self.request = prompt.clone();
         let recalled = self.recall_for(&prompt);
         let started = self.messages.len();
@@ -1107,6 +1120,7 @@ impl Agent {
             message.images = images;
         }
         self.messages.push(message);
+        self.advise_plan().await;
         let result = self.work(cancel).await;
         if let Err(e) = result.as_ref() {
             if self.delegates && !matches!(e, ProviderError::Cancelled) {
@@ -1266,6 +1280,12 @@ impl Agent {
                         continue;
                     }
                 }
+                if let Some(advice) = self.advise_done(&text).await {
+                    captured = String::new();
+                    self.messages.push(ChatMessage::from_response(&response));
+                    self.messages.push(nudge(advice));
+                    continue;
+                }
                 return Ok(SendResult { text, outcome });
             }
 
@@ -1321,6 +1341,7 @@ impl Agent {
                 self.sink.event(AgentEvent::Notice(format!("a hook ended the turn: {why}")));
                 return Ok(SendResult { text: response.text, outcome: SendOutcome::Stuck });
             }
+            self.advise_due().await;
             if self.delegates {
                 self.take_inbox();
             }
@@ -1461,6 +1482,7 @@ impl Agent {
             }
             context.extend(after.context);
         }
+        self.advisor_saw(&call, ok, &output);
         for said in context {
             output.push_str(&format!("\n[hook] {said}"));
         }
@@ -1647,6 +1669,14 @@ impl Agent {
                 self.sink.event(AgentEvent::Notice(text.clone()));
             }
             return outcome(done);
+        }
+        let plain = args["background"].as_bool() != Some(true) && args["environment"].is_null();
+        if let Some(release) = self.release.as_ref().filter(|_| call.name == "shell_execute" && plain) {
+            let (ok, mut output) = self.movable_command(&args, release).await;
+            if watched.is_some_and(|before| crate::tools::sandbox::check_after(self.policy.root(), &before)) {
+                output.push_str("\n[sandbox] this command changed what runs later (git's files or Stabia's): further commands ask until /sandbox review");
+            }
+            return (ok, output);
         }
         match self.tools.run_approved(&call.name, &args, approved).await {
             Ok(job) => {
@@ -1845,6 +1875,10 @@ impl Agent {
                 let mut child = self.child(kind, Arc::new(Quiet(Arc::clone(&self.sink))));
                 if let Some(worktree) = &worktree {
                     self.move_into(&mut child, worktree);
+                }
+                // With a worktree the turn has to stay, to look at what was left in it.
+                if let (Some(release), Some(jobs), None) = (&self.release, &self.jobs, &worktree) {
+                    return self.movable_task(jobs.clone(), kind, Some(child), &text("name"), &text("description"), prompt, release).await;
                 }
                 let answer = boxed_send(&mut child, prompt, CancellationToken::new()).await;
                 let left = match worktree {

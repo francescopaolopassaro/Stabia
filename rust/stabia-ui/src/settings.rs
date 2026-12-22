@@ -46,7 +46,41 @@ pub struct Settings {
     /// The saved provider or preset that reviews actions in auto mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reviewer: Option<String>,
+    /// A second model consulted at chosen moments of a turn (`/advisor`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advisor: Option<AdvisorSettings>,
     pub providers: BTreeMap<String, Provider>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct AdvisorSettings {
+    /// The saved provider or preset that advises.
+    pub provider: String,
+    /// Another one for critical files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub security: Option<String>,
+    pub before_plan: bool,
+    pub before_done: bool,
+    pub same_error: bool,
+    pub critical: Vec<String>,
+    pub most: u32,
+    pub done_rounds: u32,
+}
+
+impl Default for AdvisorSettings {
+    fn default() -> Self {
+        Self {
+            provider: String::new(),
+            security: None,
+            before_plan: false,
+            before_done: true,
+            same_error: true,
+            critical: Vec::new(),
+            most: 5,
+            done_rounds: 2,
+        }
+    }
 }
 
 pub fn home() -> PathBuf {
