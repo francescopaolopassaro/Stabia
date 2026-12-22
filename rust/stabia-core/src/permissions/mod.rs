@@ -123,9 +123,8 @@ impl PermissionGate {
                 return Allowed;
             }
         }
-        if policy.is_silently_allowed(request)
-            || (policy.edits() == EditMode::Auto && policy.trust() == TrustState::Trusted)
-        {
+        // Auto mode asks nothing, trusted folder or not: that is what it is for.
+        if policy.is_silently_allowed(request) || policy.edits() == EditMode::Auto {
             return Allowed;
         }
 

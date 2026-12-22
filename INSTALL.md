@@ -35,3 +35,7 @@ cargo uninstall stabia-ui
 ```
 
 Delete `~/.stabia` to remove your data too.
+
+## Small local models
+
+`STABIA_CONTEXT_WINDOW=8000 stabia` tells Stabia how large the context is, so it compacts in time.

@@ -576,6 +576,19 @@ pub(crate) fn model_config(
     Ok(config)
 }
 
+/// The context window assumed for a provider; `STABIA_CONTEXT_WINDOW` overrides it, as a small
+/// local model needs.
+pub(crate) fn window_for(provider: &str, router: &FreeRouter) -> u64 {
+    if let Some(set) = std::env::var("STABIA_CONTEXT_WINDOW").ok().and_then(|v| v.parse().ok()) {
+        return set;
+    }
+    if provider == "free-router" {
+        router.suggested_window()
+    } else {
+        DEFAULT_WINDOW
+    }
+}
+
 pub(crate) fn provider_for(
     id: &str,
     model: Option<&str>,
@@ -670,7 +683,7 @@ impl App {
         let problem = hooks.as_ref().err().cloned();
         let provider_name = provider.display_name().to_string();
         let model = provider.model_id().to_string();
-        let window = if provider.provider_id() == "free-router" { self.router.suggested_window() } else { DEFAULT_WINDOW };
+        let window = window_for(provider.provider_id(), &self.router);
         // Everything that goes to a model passes through the shield.
         let provider = self.wrapped(provider_id, provider);
         let board = Board::default();

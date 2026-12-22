@@ -110,7 +110,66 @@ pub struct SendResult {
 /// What the user typed while a turn was running, waiting to be read by the model.
 pub type Inbox = Arc<Mutex<Vec<String>>>;
 
+/// What the conversation shows was done, so that a summary cannot lose it (Kodinn's working state).
+fn working_state(messages: &[ChatMessage], request: &str) -> String {
+    let (mut read, mut changed, mut commands) = (Vec::new(), Vec::new(), Vec::new());
+    for message in messages {
+        for call in &message.tool_calls {
+            let text = |key: &str| call.arguments[key].as_str().map(|s| s.chars().take(120).collect::<String>());
+            let (list, value) = match call.name.as_str() {
+                "file_read" => (&mut read, text("file")),
+                "file_write" | "file_replace" => (&mut changed, text("file")),
+                "shell_execute" => (&mut commands, text("command")),
+                _ => continue,
+            };
+            if let Some(value) = value.filter(|v| !list.contains(v)) {
+                list.push(value);
+            }
+        }
+    }
+    let last = |list: &[String], most: usize| list[list.len().saturating_sub(most)..].join(", ");
+    let mut state = String::from("[Working state kept by Stabia: facts from the conversation before it was summarised]");
+    if !request.is_empty() {
+        let request: String = request.chars().take(600).collect();
+        state.push_str(&format!("\nRequest in hand: {request}"));
+    }
+    for (title, list, most) in [("Files changed", &changed, 12), ("Files read", &read, 12), ("Last commands", &commands, 5)] {
+        if !list.is_empty() {
+            state.push_str(&format!("\n{title}: {}", last(list, most)));
+        }
+    }
+    state
+}
+
+/// Tokens of a conversation, roughly.
+fn estimate(messages: &[ChatMessage]) -> u64 {
+    let characters: usize = messages
+        .iter()
+        .map(|m| m.content.len() + m.tool_calls.iter().map(|c| c.arguments.to_string().len()).sum::<usize>())
+        .sum();
+    (characters / 4) as u64
+}
+
+/// The end of the conversation as plain text, long results shortened, at most `most` characters.
+fn digest(messages: &[ChatMessage], most: usize) -> String {
+    let lines: Vec<String> = messages
+        .iter()
+        .filter(|m| m.role != ChatRole::System)
+        .map(|m| {
+            let text: String = m.content.chars().take(1500).collect();
+            format!("{:?}: {text}", m.role)
+        })
+        .collect();
+    let all = lines.join("\n");
+    let skip = all.chars().count().saturating_sub(most);
+    all.chars().skip(skip).collect()
+}
+
 pub struct Agent {
+    /// The prompt being worked on.
+    request: String,
+    /// The size right after the last compaction: it must grow again before another.
+    compacted_to: Option<u64>,
     /// The model of each role (agent type) that has its own.
     roles: Arc<HashMap<String, Arc<dyn LlmProvider>>>,
     /// The further tools of `crate::tools`; off for a sub-agent type limited to some.
@@ -295,6 +354,8 @@ impl Agent {
             browser: None,
             cognition: None,
             all_tools: true,
+            request: String::new(),
+            compacted_to: None,
             roles: Arc::default(),
             decisions: None,
             name: "lead".into(),
@@ -437,6 +498,42 @@ impl Agent {
         self.messages.append(&mut messages);
     }
 
+    /// The window is nearly used up: by what the provider counted or, when it counts nothing
+    /// or results have arrived since, by the size of the conversation (about 4 characters a token).
+    fn is_full(&self) -> bool {
+        let Some((window, at)) = self.context_window.zip(self.compact_at) else { return false };
+        let estimate = estimate(&self.messages);
+        // Right after compacting, a large system prompt alone must not start another.
+        if self.compacted_to.is_some_and(|floor| estimate < floor + window / 10) {
+            return false;
+        }
+        self.last_input.max(estimate) as f64 > window as f64 * at
+    }
+
+    /// Compacts in the middle of a task, keeping what it was doing. False when it could not.
+    async fn compact_and_go_on(&mut self, cancel: &CancellationToken) -> bool {
+        if self.compact_at.is_none() {
+            return false;
+        }
+        let state = working_state(&self.messages, &self.request);
+        if let Some(memory) = &self.cognition {
+            memory.set_working("state", &state);
+        }
+        self.sink.event(AgentEvent::Notice("the context is almost full: compacting".into()));
+        match self.compact(cancel.clone()).await {
+            Ok(()) => {
+                self.messages.push(ChatMessage::user(format!(
+                    "{state}\nCarry on with the task from where it was: do not re-read what is listed unless it may have changed."
+                )));
+                true
+            }
+            Err(e) => {
+                self.sink.event(AgentEvent::Notice(format!("could not compact: {e}")));
+                false
+            }
+        }
+    }
+
     /// Replaces the conversation with a summary of it.
     pub async fn compact(&mut self, cancel: CancellationToken) -> Result<(), ProviderError> {
         if self.messages.iter().all(|m| m.role == ChatRole::System) {
@@ -446,18 +543,33 @@ impl Agent {
         ask.push(ChatMessage::user(COMPACT_PROMPT));
         let tools = self.tool_definitions();
         // Its words are the summary, not an answer to show.
-        let response = self.provider.chat(&ask, &tools, cancel).await?;
-        self.record_usage(&response.usage);
-        if response.text.trim().is_empty() {
-            return Err(ProviderError::InvalidResponse("the summary came back empty".into()));
+        let mut answered = self.provider.chat(&ask, &tools, cancel.clone()).await;
+        if matches!(answered, Err(ProviderError::ContextExceeded(_))) {
+            // Too full even to be summarised as it is: only the end of it, as text.
+            let most = self.context_window.map_or(24_000, |w| w as usize);
+            let mut short: Vec<ChatMessage> = self.messages.iter().filter(|m| m.role == ChatRole::System).cloned().collect();
+            short.push(ChatMessage::user(format!("{}\n\n{COMPACT_PROMPT}", digest(&self.messages, most))));
+            answered = self.provider.chat(&short, &[], cancel).await;
         }
+        let summary = match answered {
+            Ok(response) => {
+                self.record_usage(&response.usage);
+                if response.text.trim().is_empty() {
+                    return Err(ProviderError::InvalidResponse("the summary came back empty".into()));
+                }
+                response.text.trim().to_string()
+            }
+            // Even that does not fit: what is known without a model is better than stopping.
+            Err(ProviderError::ContextExceeded(_)) => working_state(&self.messages, &self.request),
+            Err(e) => return Err(e),
+        };
         self.clear();
         self.messages.push(ChatMessage::user(format!(
-            "Summary of the conversation so far (the earlier messages were removed to save room):\n\n{}",
-            response.text.trim()
+            "Summary of the conversation so far (the earlier messages were removed to save room):\n\n{summary}"
         )));
         self.messages.push(ChatMessage::assistant("Understood. I will go on from there."));
         self.last_input = 0;
+        self.compacted_to = Some(estimate(&self.messages));
         self.sink.event(AgentEvent::Compacted);
         Ok(())
     }
@@ -487,6 +599,7 @@ impl Agent {
 
     /// Forgets the conversation, keeping the system prompt.
     pub fn clear(&mut self) {
+        self.compacted_to = None;
         self.messages.retain(|m| m.role == ChatRole::System);
     }
 
@@ -643,11 +756,7 @@ impl Agent {
         prompt: impl Into<String>,
         cancel: CancellationToken,
     ) -> Result<SendResult, ProviderError> {
-        let full = self
-            .context_window
-            .zip(self.compact_at)
-            .is_some_and(|(w, at)| self.last_input as f64 > w as f64 * at);
-        if full {
+        if self.is_full() {
             self.sink.event(AgentEvent::Notice("the context is almost full: compacting".into()));
             if let Err(e) = self.compact(cancel.clone()).await {
                 self.sink.event(AgentEvent::Notice(format!("could not compact: {e}")));
@@ -662,6 +771,7 @@ impl Agent {
             self.checkpoints.begin_turn();
         }
         let prompt: String = prompt.into();
+        self.request = prompt.clone();
         let recalled = self.recall_for(&prompt);
         let started = self.messages.len();
         let hint = match self.decisions.as_ref().filter(|_| self.delegates) {
@@ -708,8 +818,9 @@ impl Agent {
     fn remember_episode(&self, task: &str, started: usize, result: &Result<SendResult, ProviderError>) {
         let Some(memory) = self.cognition.as_ref().filter(|_| self.delegates) else { return };
         let Ok(result) = result else { return };
+        // Fewer messages than at the start: it was long enough to be compacted.
         let used = self.messages.iter().skip(started).filter(|m| m.role == ChatRole::Tool).count();
-        if used < 2 {
+        if used < 2 && self.messages.len() > started {
             return;
         }
         let summary: String = result.text.trim().replace('\n', " ").chars().take(240).collect();
@@ -724,6 +835,7 @@ impl Agent {
         let tools = self.tool_definitions();
         let mut seen: HashMap<String, u32> = HashMap::new();
         let (mut mismatches, mut continuations) = (0, 0);
+        let mut retried = false;
         let mut captured = String::new();
 
         for turn in 0.. {
@@ -739,7 +851,20 @@ impl Agent {
                 return Ok(SendResult { text, outcome: SendOutcome::Capped });
             }
 
-            let response = self.stream_turn(&self.messages, &tools, &cancel).await?;
+            // A long task fills the window between one step and the next, not only between prompts.
+            if turn > 0 && self.is_full() {
+                self.compact_and_go_on(&cancel).await;
+            }
+            let response = match self.stream_turn(&self.messages, &tools, &cancel).await {
+                Err(ProviderError::ContextExceeded(why)) if !retried => {
+                    retried = true;
+                    if !self.compact_and_go_on(&cancel).await {
+                        return Err(ProviderError::ContextExceeded(why));
+                    }
+                    continue;
+                }
+                other => other?,
+            };
             self.record_usage(&response.usage);
             let calls = response.tool_calls.clone();
 

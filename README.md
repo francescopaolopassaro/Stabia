@@ -99,7 +99,18 @@ Measured on a laptop: Windows 11, NVIDIA RTX 1000 Ada (6 GB). Reproduce them:
 cargo test --release -p stabia-core --test bench -- --ignored --nocapture
 ```
 
-<!--BENCH-->
+| What | Result |
+|---|---|
+| Start of the program | ~150 ms |
+| One binary, inference engine and CUDA included | 40 MB |
+| Masking personal data | 80 KB in 42 ms |
+| Recall among 1,000 memories | 20 ms |
+| Tool output compression: server log / test run / build log | −40% / −25% / −10%, under 1 ms |
+| Local model (Qwen 2.5 0.5B Q4, CUDA): load | 0.7 s |
+| Local model: first token, warm | 113 ms |
+| Local model: generation | ~220 tokens/s |
+
+Medians on the machine above; yours will differ.
 
 ## ⌨️ Commands
 

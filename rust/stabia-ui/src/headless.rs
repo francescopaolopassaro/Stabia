@@ -22,7 +22,7 @@ use stabia_core::permissions::{
     DenyAll, EditMode, PermissionGate, PermissionPolicy, PermissionRulesStore, TrustState,
 };
 
-use crate::app::{model_config, provider_for, system_prompt};
+use crate::app::{model_config, provider_for, system_prompt, window_for};
 use stabia_core::llm::catalog::ProviderKind;
 use crate::settings::{self, Settings};
 
@@ -103,6 +103,7 @@ pub(crate) fn build(job: &Headless, gate: Arc<PermissionGate>, sink: Arc<dyn Age
         .collect();
     let mut agent = Agent::new(provider, tools, policy, gate, sink, system_prompt(&root, trusted))
         .with_max_turns(job.max_turns)
+        .with_context_window(window_for(&chosen, &router))
         .with_hooks(Hooks::load(&home)?)
         .with_memory(stabia_core::agents::memory::Memory::new(&home, &root))
         .with_browser(BrowserTool::default())

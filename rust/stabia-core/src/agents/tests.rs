@@ -392,3 +392,99 @@ async fn a_browser_reads_and_drives_a_page() {
     assert!(said[4].contains("hi Ada"), "{}", said[4]);
     let _ = std::fs::remove_dir_all(work);
 }
+
+#[tokio::test]
+async fn auto_mode_asks_nothing_even_in_a_folder_not_trusted() {
+    let mut run = run(
+        PermissionChoice::Deny,
+        vec![calls(&[("file_write", json!({"file": "a.txt", "content": "changed"}))]), says("done")],
+    );
+    run.agent.policy().rules().set_trust(&run.work, TrustState::Unknown).unwrap();
+    run.agent.policy().set_edits(EditMode::Auto);
+    send(&mut run).await;
+    assert!(run.asked.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(run.work.join("a.txt")).unwrap(), "changed");
+}
+
+#[tokio::test]
+async fn a_long_task_is_compacted_between_steps_and_goes_on() {
+    let mut full = calls(&[("file_read", json!({"file": "a.txt"}))]);
+    full.usage.input_tokens = 900;
+    let mut run = run(PermissionChoice::Deny, vec![full, says("SUMMARY"), says("finished")]);
+    run.agent = run.agent.with_context_window(1000);
+    let result = send(&mut run).await;
+    assert_eq!(result.text, "finished");
+    let last = run.provider.calls().pop().unwrap().0;
+    let seen: String = last.iter().map(|m| m.content.clone()).collect();
+    assert!(seen.contains("SUMMARY") && seen.contains("Files read: a.txt"), "{seen}");
+    assert!(!seen.contains("hello from a"), "the old result is gone");
+}
+
+/// A provider that refuses what is longer than `most` characters, and counts no tokens.
+struct Narrow {
+    most: usize,
+    inner: MockProvider,
+}
+
+#[async_trait]
+impl crate::llm::LlmProvider for Narrow {
+    fn provider_id(&self) -> &str {
+        "narrow"
+    }
+    fn display_name(&self) -> &str {
+        "Narrow"
+    }
+    fn model_id(&self) -> &str {
+        "narrow"
+    }
+    async fn chat_stream(
+        &self,
+        messages: &[crate::llm::ChatMessage],
+        tools: &[crate::llm::ToolDefinition],
+        cancel: CancellationToken,
+    ) -> Result<crate::llm::LlmStream, crate::llm::ProviderError> {
+        if messages.iter().map(|m| m.content.len()).sum::<usize>() > self.most {
+            return Err(crate::llm::ProviderError::ContextExceeded("too long".into()));
+        }
+        self.inner.chat_stream(messages, tools, cancel).await
+    }
+}
+
+#[tokio::test]
+async fn it_compacts_even_when_the_provider_counts_no_tokens() {
+    let mut run = run(
+        PermissionChoice::Deny,
+        vec![calls(&[("file_read", json!({"file": "big.txt"}))]), says("SUMMARY"), says("finished")],
+    );
+    std::fs::write(run.work.join("big.txt"), "words and more words\n".repeat(400)).unwrap();
+    run.agent = run.agent.with_context_window(2000);
+    assert_eq!(send(&mut run).await.text, "finished");
+    assert!(run.agent.messages().iter().any(|m| m.content.contains("SUMMARY")));
+}
+
+#[tokio::test]
+async fn a_conversation_too_long_even_to_summarise_is_cut_and_goes_on() {
+    let mut run = run(PermissionChoice::Deny, vec![]);
+    let narrow = Arc::new(Narrow { most: 6000, inner: MockProvider::new([says("SUMMARY"), says("finished")]) });
+    run.agent.swap_provider(narrow);
+    // Refused as it is, and again with the request to summarise it: only its end can be sent.
+    run.agent = run.agent.with_context_window(3000);
+    run.agent.set_auto_compact(Some(5.0));
+    let result = run.agent.send("x".repeat(7000), CancellationToken::new()).await.unwrap();
+    assert_eq!(result.text, "finished");
+}
+
+#[tokio::test]
+async fn a_large_system_prompt_does_not_compact_at_every_step() {
+    let read = || calls(&[("file_read", json!({"file": "a.txt"}))]);
+    let mut run = run(PermissionChoice::Deny, vec![read(), says("SUMMARY"), read(), read(), says("finished")]);
+    // Already over the threshold with nothing said.
+    run.agent = run.agent.with_context_window(1);
+    run.agent = run.agent.with_context_window(400);
+    let mut first = calls(&[("file_read", json!({"file": "a.txt"}))]);
+    first.usage.input_tokens = 390;
+    let provider = Arc::new(MockProvider::new([first, says("SUMMARY"), read(), says("finished")]));
+    run.agent.swap_provider(provider.clone());
+    assert_eq!(send(&mut run).await.text, "finished");
+    assert_eq!(provider.calls().len(), 4, "one summary only");
+}
