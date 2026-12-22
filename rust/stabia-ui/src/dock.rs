@@ -1,4 +1,4 @@
-//! The panel on the right: a strip to choose a dock, and the dock itself, drawn with boxes,
+//! The panels: a menu of buttons under the header, and the open one over the conversation, with boxes,
 //! gauges and bars. Its rows can be acted on with the keyboard or the mouse.
 
 use stabia_core::agents::background::JobState;
@@ -8,10 +8,10 @@ use crate::orchestra::monitor_line;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Paragraph, Sparkline};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Sparkline};
 use ratatui::Frame;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
@@ -660,49 +660,72 @@ fn fill(page: &mut Page, app: &App) {
     }
 }
 
-/// The twelve docks, three to a row, each with a count where one says something.
-fn strip(frame: &mut Frame, app: &mut App, area: Rect) {
-    const PER_ROW: usize = 3;
-    let cell = area.width / PER_ROW as u16;
-    for (i, tab) in Tab::ALL.into_iter().enumerate() {
-        let rect = Rect::new(area.x + (i % PER_ROW) as u16 * cell, area.y + (i / PER_ROW) as u16, cell, 1);
-        let badge = match tab {
-            Tab::Tasks => app.stats.tasks.iter().filter(|t| t.1 != "completed").count(),
-            Tab::Changes => app.stats.changed.len(),
-            Tab::Swarm => app.jobs.running(),
-            Tab::Privacy => app.shield.hidden(),
-            _ => 0,
-        };
-        let badge = if badge > 0 { format!(" {badge}") } else { String::new() };
-        let name = if tab == Tab::Permissions { "Perms" } else { tab.name() };
-        let text = format!(" {} {name}{badge}", tab.glyph());
-        let look = if tab == app.dock_tab {
-            Style::new().fg(Color::Black).bg(if app.dock_focus { YELLOW } else { SKY }).add_modifier(Modifier::BOLD)
+/// The buttons of the menu, flowed into rows of `width`.
+fn chips(app: &App, width: u16) -> Vec<(Tab, String, u16, u16)> {
+    let (mut x, mut y) = (0u16, 0u16);
+    Tab::ALL
+        .into_iter()
+        .map(|tab| {
+            let badge = match tab {
+                Tab::Tasks => app.stats.tasks.iter().filter(|t| t.1 != "completed").count(),
+                Tab::Changes => app.stats.changed.len(),
+                Tab::Swarm => app.jobs.running(),
+                Tab::Privacy => app.shield.hidden(),
+                _ => 0,
+            };
+            let badge = if badge > 0 { format!(" {badge}") } else { String::new() };
+            let name = if tab == Tab::Permissions { "Perms" } else { tab.name() };
+            let text = format!(" {} {name}{badge} ", tab.glyph());
+            let wide = Span::raw(text.as_str()).width() as u16;
+            if x > 0 && x + wide > width {
+                (x, y) = (0, y + 1);
+            }
+            let at = (tab, text, x, y);
+            x += wide + 1;
+            at
+        })
+        .collect()
+}
+
+/// The rows the menu takes at this width.
+pub(crate) fn menu_height(app: &App, width: u16) -> u16 {
+    chips(app, width).last().map_or(0, |c| c.3 + 1)
+}
+
+/// The panels as buttons under the header: a click opens one, a second click closes it.
+pub(crate) fn menu(frame: &mut Frame, app: &mut App, area: Rect) {
+    for (tab, text, x, y) in chips(app, area.width) {
+        if y >= area.height {
+            break;
+        }
+        let rect = Rect::new(area.x + x, area.y + y, Span::raw(text.as_str()).width() as u16, 1).intersection(area);
+        let look = if app.dock_shown && tab == app.dock_tab {
+            Style::new().fg(Color::Black).bg(YELLOW).add_modifier(Modifier::BOLD)
         } else {
-            style(MUTED)
+            Style::new().fg(Color::Rgb(205, 214, 232)).bg(Color::Rgb(34, 44, 70))
         };
-        let width = usize::from(cell);
-        frame.render_widget(Paragraph::new(format!("{:<width$}", short(&text, width))).style(look), rect);
+        frame.render_widget(Paragraph::new(text).style(look), rect);
         app.hits.push((rect, Action::Dock(tab)));
     }
 }
 
+/// The open panel, over the whole conversation.
 pub(crate) fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
-    if area.height < 8 {
+    if area.height < 3 {
         return;
     }
-    let [top, body] = Layout::vertical([Constraint::Length(6), Constraint::Min(0)]).areas(area);
-    strip(frame, app, top);
-    let hint = if app.dock_focus { " ↑↓ Enter · Esc leaves " } else { " F2 next · F5 hide " };
+    let hint = if app.dock_focus { " ↑↓ choose · Enter · ←→ panel · Esc closes " } else { " F2 next · Esc closes " };
     let outline = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(style(if app.dock_focus { YELLOW } else { BLUE }))
         .title(Line::styled(format!(" {} {} ", app.dock_tab.glyph(), app.dock_tab.name()), style(YELLOW)))
         .title_bottom(Line::styled(hint, style(MUTED)).right_aligned());
-    let inner = outline.inner(body);
-    frame.render_widget(outline, body);
+    let inner = outline.inner(area);
+    frame.render_widget(Clear, area);
+    frame.render_widget(outline, area);
 
-    let mut page = Page { width: usize::from(inner.width), lines: Vec::new() };
+    // Gauges and rules read badly when stretched across a very wide screen.
+    let mut page = Page { width: usize::from(inner.width).min(100), lines: Vec::new() };
     fill(&mut page, app);
     let buttons: Vec<usize> = page.lines.iter().enumerate().filter(|(_, l)| l.1.is_some()).map(|(i, _)| i).collect();
     app.dock_rows = buttons.iter().filter_map(|i| page.lines[*i].1.clone()).collect();

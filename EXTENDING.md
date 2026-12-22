@@ -39,6 +39,14 @@ agent follows: read what you install.
 {"servers": {"files": {"command": ["npx", "-y", "server-package"], "env": {}}}}
 ```
 
+## Plugins
+
+A folder (installed with `/plugins install`, or given with `--plugin-dir`) with any of `plugin.json`
+(`{"description": "..."}`), `commands/*.md`, `skills/*/SKILL.md`, `agents/*.md`, `mcp.json`.
+
+An MCP server is a program, `{"servers": {"name": {"command": ["npx", "-y", "pkg"]}}}`, or an address,
+`{"servers": {"name": {"url": "https://host/mcp", "headers": {"Authorization": "Bearer ${TOKEN}"}}}}`.
+
 ## Hooks
 
 `hooks.json`. A hook reads the event as JSON on standard input; exit code 2 refuses the call.

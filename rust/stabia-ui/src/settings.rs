@@ -35,6 +35,11 @@ pub struct Settings {
     /// `false` to stay on the installed version.
     #[serde(rename = "autoUpdate", skip_serializing_if = "Option::is_none")]
     pub update: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+    /// Vim keys on the prompt line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vim: Option<bool>,
     pub providers: BTreeMap<String, Provider>,
 }
 

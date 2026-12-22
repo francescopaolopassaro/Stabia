@@ -14,6 +14,14 @@ pub(crate) fn run(app: &mut App, command: &str, rest: &[&str]) -> bool {
         "/skills" => skills(app, rest),
         "/mcp" => mcp(app, rest),
         "/hooks" => hooks(app, rest),
+        "/plugins" => plugins(app, rest),
+        "/reload-plugins" => {
+            let (provider, model) = (app.provider_id.clone(), app.model.clone());
+            match app.new_tab(&provider, Some(&model)) {
+                Ok(()) => app.info("A new tab with the plugins as they are now."),
+                Err(e) => app.error(e),
+            }
+        }
         _ => return false,
     }
     true
@@ -156,6 +164,40 @@ fn mcp(app: &mut App, rest: &[&str]) {
         }
         ["edit"] => app.info(format!("Edit {}", file.display())),
         _ => app.error("/mcp [add NAME COMMAND [ARGS] | remove NAME | reload | edit]"),
+    }
+}
+
+fn plugins(app: &mut App, rest: &[&str]) {
+    use stabia_core::agents::plugins;
+    let home = settings::home();
+    match rest {
+        [] | ["list"] => {
+            let lines: Vec<String> = plugins::plugins(&home, &[])
+                .iter()
+                .map(|p| format!("  {} · {} · {}", p.name, p.parts(), p.description))
+                .collect();
+            let list = if lines.is_empty() { "No plugins installed.".to_string() } else { lines.join("\n") };
+            app.info(format!("{list}\n/plugins install OWNER/REPO · remove NAME · /reload-plugins"));
+        }
+        ["install", source] => {
+            let source = source.to_string();
+            app.info("Installing the plugin…");
+            let (tx, chat) = (app.tx.clone(), app.id);
+            tokio::spawn(async move {
+                let outcome = plugins::install(&settings::home(), &source).await.map(|added| format!(
+                    "Plugin '{}' installed ({}). It can add commands and start programs: use it if you trust \
+                     its source. /reload-plugins to load it.",
+                    added.name,
+                    added.parts()
+                ));
+                let _ = tx.send(Msg::Note(chat, outcome));
+            });
+        }
+        ["remove", name] => match plugins::remove(&home, name) {
+            Ok(()) => app.info(format!("Plugin '{name}' removed. /reload-plugins to unload it.")),
+            Err(e) => app.error(e),
+        },
+        _ => app.error("/plugins [list | install OWNER/REPO | remove NAME]"),
     }
 }
 

@@ -195,6 +195,7 @@ impl PermissionPolicy {
                 }
             }
             "background" | "worktree" => Vec::new(),
+            "lsp" => vec![self.file(FileRead, args, "path", None)],
             "shell_execute" => {
                 let mut request = self.shell(args);
                 if let Some(folder) = &request.run_folder {

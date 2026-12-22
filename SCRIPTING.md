@@ -10,6 +10,17 @@ Nothing is asked: whatever would need an approval is refused, unless `--permissi
 which allows everything. Exit code 0 when the task completed.
 Formats: `text`, `json`, `stream-json`.
 
+### Options
+
+```bash
+stabia -p "Is add correct?" --json-schema '{"type":"object","required":["correct"],"properties":{"correct":{"type":"boolean"}}}'
+stabia -p "..." --allowed-tools file_read,grep_search --add-dir ../shared --append-system-prompt "Be brief."
+stabia -p "..." --resume SESSION_ID --fallback-model other-model
+stabia -p "..." --background          # prints the log to read
+stabia --worktree feature-x           # work in a new git worktree
+stabia --help                         # all of them
+```
+
 ## A conversation: `serve`
 
 `stabia serve` reads and writes one JSON object a line on standard input and output. It is what an

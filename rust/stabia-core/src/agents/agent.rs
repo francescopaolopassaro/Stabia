@@ -57,6 +57,7 @@ const BROWSER: &str = "browser";
 const STRUCTURED: &str = "structured_output";
 const BACKGROUND: &str = "background";
 const WORKTREE: &str = "worktree";
+const LSP: &str = "lsp";
 const WORKERS: &str = "workers";
 const COGNITION: &str = "cognition";
 const MEMORY: &str = "memory";
@@ -173,6 +174,7 @@ fn digest(messages: &[ChatMessage], most: usize) -> String {
 pub struct Agent {
     /// Commands left running.
     shells: Shells,
+    lsp: crate::tools::lsp::Lsp,
     /// Scheduled prompts, when somebody is there to send them.
     cron: Option<Cron>,
     /// Tools this session may use (all when `None`) and may not.
@@ -206,7 +208,10 @@ pub struct Agent {
     hooks: Hooks,
     squeezer: Option<Arc<Squeezer>>,
     /// Servers to start before the first turn.
-    mcp: Option<PathBuf>,
+    /// Files of MCP servers, started before the first turn.
+    mcp: Vec<PathBuf>,
+    /// What the next compaction must keep in particular.
+    focus: Option<String>,
     /// Sub-agents do not start further ones.
     delegates: bool,
     inbox: Inbox,
@@ -358,7 +363,8 @@ impl Agent {
             host: None,
             hooks: Hooks::default(),
             squeezer: None,
-            mcp: None,
+            mcp: Vec::new(),
+            focus: None,
             delegates: true,
             inbox: Inbox::default(),
             memory: None,
@@ -370,6 +376,7 @@ impl Agent {
             cognition: None,
             all_tools: true,
             shells: Default::default(),
+            lsp: Default::default(),
             cron: None,
             allowed: None,
             denied: Arc::default(),
@@ -519,8 +526,19 @@ impl Agent {
 
     /// The MCP servers listed in this file are started before the first turn.
     pub fn with_mcp(mut self, file: PathBuf) -> Self {
-        self.mcp = Some(file);
+        self.mcp = vec![file];
         self
+    }
+
+    /// More MCP servers, as those of a plugin.
+    pub fn with_more_mcp(mut self, file: PathBuf) -> Self {
+        self.mcp.push(file);
+        self
+    }
+
+    /// `/compact TEXT`: what the next summary must keep.
+    pub fn set_compact_focus(&mut self, focus: &str) {
+        self.focus = (!focus.trim().is_empty()).then(|| focus.trim().to_string());
     }
 
     pub fn add_tool(&mut self, tool: Box<dyn Tool>) {
@@ -596,7 +614,10 @@ impl Agent {
             return Ok(());
         }
         let mut ask = self.messages.clone();
-        ask.push(ChatMessage::user(COMPACT_PROMPT));
+        ask.push(ChatMessage::user(match self.focus.take() {
+            Some(focus) => format!("{COMPACT_PROMPT}\n\nKeep in particular: {focus}"),
+            None => COMPACT_PROMPT.to_string(),
+        }));
         let tools = self.tool_definitions();
         // Its words are the summary, not an answer to show.
         let mut answered = self.provider.chat(&ask, &tools, cancel.clone()).await;
@@ -822,6 +843,15 @@ impl Agent {
                     "timeout": {"type": "integer"}, "max_lines": {"type": "integer"}}),
                 &["action"],
             ));
+            definitions.push(own_definition(
+                LSP,
+                "Code intelligence from the installed language server. line starts at 1; character may be left out when \
+                 symbol names what to look at on that line.",
+                serde_json::json!({"action": {"type": "string", "enum": ["definition", "references", "hover", "symbols", "workspace_symbols", "diagnostics"]},
+                    "path": {"type": "string"}, "line": {"type": "integer"}, "character": {"type": "integer"},
+                    "symbol": {"type": "string"}, "query": {"type": "string"}}),
+                &["action", "path"],
+            ));
             if self.policy.root().join(".git").exists() {
                 definitions.push(own_definition(
                     WORKTREE,
@@ -859,7 +889,7 @@ impl Agent {
                 self.sink.event(AgentEvent::Notice(format!("could not compact: {e}")));
             }
         }
-        if let Some(file) = self.mcp.take() {
+        for file in std::mem::take(&mut self.mcp) {
             let (found, problems) = mcp_tools(&file).await;
             found.into_iter().for_each(|tool| self.tools.register(tool));
             problems.into_iter().for_each(|p| self.sink.event(AgentEvent::Notice(p)));
@@ -1213,7 +1243,7 @@ impl Agent {
         if call.name == TASK && self.delegates {
             return self.run_task(&call.arguments).await;
         }
-        let own = self.all_tools && (call.name == BACKGROUND || call.name == WORKTREE);
+        let own = self.all_tools && matches!(call.name.as_str(), BACKGROUND | WORKTREE | LSP);
         let known = own || self.tools.get(&call.name).is_some() || (self.all_tools && crate::tools::is_extra(&call.name));
         if !known {
             return (false, format!("unknown tool: {}", call.name));
@@ -1248,9 +1278,11 @@ impl Agent {
         if own {
             return outcome(if call.name == WORKTREE {
                 crate::tools::worktree::call(&args, self.policy.root()).await
+            } else if call.name == LSP {
+                self.lsp.call(&args, self.policy.root()).await
             } else {
                 let folder = args["working_directory"].as_str().map_or_else(|| self.policy.root().to_path_buf(), Into::into);
-                self.shells.call(&args, &folder).await
+                self.shells.call(&args, self.policy.root(), &folder).await
             });
         }
         if extra {

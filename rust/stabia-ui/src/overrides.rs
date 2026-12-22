@@ -20,6 +20,8 @@ pub struct Overrides {
     pub fallback_model: Option<String>,
     /// Thinking level.
     pub effort: Option<String>,
+    /// Plugins besides the installed ones.
+    pub plugin_dirs: Vec<PathBuf>,
 }
 
 static SET: OnceLock<Overrides> = OnceLock::new();
@@ -41,6 +43,19 @@ pub(crate) fn prompt(own: String) -> String {
     prompt
 }
 
+/// `name` inside every plugin that has it.
+pub(crate) fn plugin_folders(name: &str) -> Vec<PathBuf> {
+    // Tests must not read the user's plugins.
+    if cfg!(test) {
+        return Vec::new();
+    }
+    stabia_core::agents::plugins::plugins(&crate::settings::home(), &get().plugin_dirs)
+        .into_iter()
+        .map(|p| p.folder.join(name))
+        .filter(|p| p.exists())
+        .collect()
+}
+
 /// The tool filter and MCP file of the command line.
 pub(crate) fn apply(mut agent: Agent) -> Agent {
     let set = get();
@@ -49,6 +64,9 @@ pub(crate) fn apply(mut agent: Agent) -> Agent {
     }
     if let Some(file) = &set.mcp_config {
         agent = agent.with_mcp(file.clone());
+    }
+    for file in plugin_folders("mcp.json") {
+        agent = agent.with_more_mcp(file);
     }
     agent
 }

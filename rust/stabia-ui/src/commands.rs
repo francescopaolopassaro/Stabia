@@ -65,6 +65,11 @@ pub const MENU: &[(&str, &str)] = &[
     ("/branch", "carry on in a second tab"),
     ("/cd", "work in another folder"),
     ("/add-dir", "allow reading another folder"),
+    ("/sandbox", "run commands contained (Linux)"),
+    ("/theme", "default, light or mono"),
+    ("/vim", "vim keys on the prompt line"),
+    ("/plugins", "install and remove plugins"),
+    ("/reload-plugins", "plugins again, in a new tab"),
     ("/allow", "allow in advance"),
     ("/open", "open a file or folder"),
     ("/ide", "open in your editor"),
@@ -147,7 +152,7 @@ Commands
   /providers [add|key|default|test|remove]
   /sessions [new|resume|all|delete|export] · /branch · /rewind
   /btw QUESTION · /next · /background GOAL · /pr [BASE]
-  /cd · /add-dir · /allow · /open · /ide
+  /cd · /add-dir · /allow · /sandbox · /plugins · /theme · /vim · /open · /ide
   /config · /doctor · /env · /output-style · /statusline · /autocompact
   /magicdocs · /workflows · /tag · /color · /release-notes · /feedback
   /memory [open|forget N]   the notes kept across sessions
@@ -247,11 +252,11 @@ pub(crate) fn run(app: &mut App, line: &str) {
             None if first == "off" => app.dock_shown = false,
             None => {
                 let names: Vec<String> = Tab::ALL.iter().map(|t| t.name().to_lowercase()).collect();
-                app.info(format!("Docks: {}, off. A wide window is needed.", names.join(", ")));
+                app.info(format!("Panels: {}, off. Or click one in the menu under the header.", names.join(", ")));
             }
         },
         "/freerouter" => free_router(app, line[command.len()..].trim()),
-        "/compact" => app.compact(),
+        "/compact" => app.compact(line[command.len()..].trim()),
         "/privacy" => privacy(app, &rest, line),
         "/squeeze" | "/compress" => squeeze(app, &rest),
         "/export" => export(app, line[command.len()..].trim()),

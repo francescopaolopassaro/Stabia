@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Command line: `--resume`, `--fork-session`, `--system-prompt[-file]`, `--append-system-prompt[-file]`, `--allowed-tools`,
+  `--disallowed-tools`, `--add-dir`, `--mcp-config`, `--plugin-dir`, `--fallback-model`, `--effort`, `--json-schema`,
+  `--background`, `--cwd`, `--worktree`, `--trust`, `--dangerously-skip-permissions`.
+- Tools: background commands with `monitor`, `cron_create/list/delete`, `worktree`, `lsp`, `structured_output`.
+- Bots with a schedule run while Stabia is open. MCP servers over HTTP.
+- Plugins (`/plugins`), sandbox with bubblewrap on Linux (`/sandbox`), `/theme`, `/vim`, `/compact FOCUS`.
+- Long tasks compact themselves between steps. Auto mode asks for nothing.
+- The browser starts as root on Linux (containers, CI).
 - Local decision models (risk, routing, next tool, triage) and `/localmodels` to download GGUF.
 - Layered CoALA memory and colleagues that learn across sessions.
 - A model per role (`/roles`), teams started with their members, the `workers` tool to gather results.

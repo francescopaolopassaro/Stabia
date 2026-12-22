@@ -29,6 +29,7 @@ use crate::remote;
 use crate::roles;
 use crate::overrides;
 use crate::orchestra;
+use crate::vim;
 use stabia_core::agents::cron::Cron;
 use stabia_core::llm::failover::FailoverRouter;
 use std::collections::HashMap;
@@ -507,6 +508,7 @@ pub(crate) struct App {
     next_id: u64,
     /// The last minute in which the bots' schedules were read.
     bots_minute: i64,
+    pub vim: vim::Vim,
     pub router: Arc<FreeRouter>,
     rules: Arc<PermissionRulesStore>,
     pub root: PathBuf,
@@ -705,7 +707,8 @@ impl App {
         register_builtins(&mut tools);
         let home = settings::home();
         let trusted = policy.trust() == TrustState::Trusted;
-        let mut skill_folders = vec![home.join("skills")];
+        let mut skill_folders = overrides::plugin_folders("skills");
+        skill_folders.push(home.join("skills"));
         if trusted {
             skill_folders.push(self.root.join(".stabia").join("skills"));
         }
@@ -1045,10 +1048,11 @@ impl App {
     }
 
     /// Summarises the conversation in front to free room.
-    pub fn compact(&mut self) {
+    pub fn compact(&mut self, focus: &str) {
         let Some(mut agent) = self.agent.take() else {
             return self.error("A turn is running: stop it first (Esc).");
         };
+        agent.set_compact_focus(focus);
         let cancel = CancellationToken::new();
         self.cancel = Some(cancel.clone());
         self.turn = Instant::now();
@@ -1355,7 +1359,7 @@ impl App {
                 }
             })),
             Action::Compact => {
-                self.compact();
+                self.compact("");
                 None
             }
             Action::Model(name) => {
@@ -1410,7 +1414,10 @@ impl App {
                     self.act(action);
                 }
             }
-            KeyCode::Esc => self.dock_focus = false,
+            KeyCode::Esc => {
+                self.dock_focus = false;
+                self.dock_shown = false;
+            }
             KeyCode::F(_) => return false,
             _ => {
                 // Typing goes back to the prompt.
@@ -1432,7 +1439,13 @@ impl App {
                 }
                 let at = ratatui::layout::Position::new(mouse.column, mouse.row);
                 if let Some(action) = self.hits.iter().rev().find(|(r, _)| r.contains(at)).map(|h| h.1.clone()) {
-                    self.act(action);
+                    // The button of the open panel closes it.
+                    if action == Action::Dock(self.dock_tab) && self.dock_shown {
+                        self.dock_shown = false;
+                        self.dock_focus = false;
+                    } else {
+                        self.act(action);
+                    }
                 }
             }
             _ => {}
@@ -1492,6 +1505,8 @@ impl App {
         if text.is_empty() {
             return;
         }
+        self.dock_shown = false;
+        self.dock_focus = false;
         if text.starts_with('/') {
             self.input.take(!secret);
             commands::run(self, &text);
@@ -1603,6 +1618,14 @@ impl App {
             }
         }
         let before = self.input.text.clone();
+        // Esc still stops a running turn.
+        if self.mode == Mode::Chat && !(key.code == KeyCode::Esc && self.working) {
+            self.vim.on = self.settings.vim == Some(true);
+            let input = &mut self.input;
+            if self.vim.key(key, &mut input.text, &mut input.cursor) {
+                return;
+            }
+        }
         match key.code {
             KeyCode::Char('?') if self.input.text.is_empty() && self.mode == Mode::Chat => self.info(commands::HELP),
             KeyCode::Esc if self.mode != Mode::Chat && !self.working => {
@@ -1610,6 +1633,7 @@ impl App {
                 self.input.take(false);
                 self.info("Setup left.");
             }
+            KeyCode::Esc if self.dock_shown && !self.working => self.dock_shown = false,
             KeyCode::Esc => self.stop(),
             KeyCode::BackTab => self.cycle_mode(),
             KeyCode::Enter if key.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) => self.input.insert("\n"),
@@ -1657,6 +1681,7 @@ impl App {
             active: 0,
             next_id: 0,
             bots_minute: 0,
+            vim: Default::default(),
             router,
             rules: Arc::new(PermissionRulesStore::open(home.join("permissions.json"))),
             root,
@@ -1689,7 +1714,7 @@ impl App {
             intro: None,
             quit: false,
             dock_tab: Tab::Agent,
-            dock_shown: true,
+            dock_shown: false,
             menu: 0,
             quit_armed: None,
         };
@@ -1954,11 +1979,12 @@ mod tests {
 
         for tab in Tab::ALL {
             app.dock_tab = tab;
+            app.dock_shown = true;
             crate::dock::refresh(&mut app);
             assert!(screen(&mut app, 140, 40).contains(tab.name()), "{tab:?}");
         }
         press(&mut app, KeyCode::F(5));
-        assert!(!screen(&mut app, 140, 40).contains("F5 hide"));
+        assert!(!screen(&mut app, 140, 40).contains("Esc closes"));
     }
 
     #[tokio::test]

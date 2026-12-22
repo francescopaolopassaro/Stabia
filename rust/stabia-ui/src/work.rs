@@ -178,7 +178,8 @@ pub(crate) fn tasks(app: &mut App, rest: &[&str]) {
 
 /// Where the user's own agent types are.
 pub(crate) fn type_folders(root: &std::path::Path, trusted: bool) -> Vec<std::path::PathBuf> {
-    let mut folders = vec![settings::home().join("agents")];
+    let mut folders = crate::overrides::plugin_folders("agents");
+    folders.push(settings::home().join("agents"));
     if trusted {
         folders.push(root.join(".stabia").join("agents"));
     }

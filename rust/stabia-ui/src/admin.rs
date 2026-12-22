@@ -36,6 +36,24 @@ pub(crate) fn run(app: &mut App, command: &str, rest: &[&str], argument: &str) -
         ),
         "/doctor" => doctor(app),
         "/add-dir" => add_dir(app, argument),
+        "/sandbox" => sandbox(app, rest),
+        "/theme" => match rest.first() {
+            Some(name) if crate::theme::THEMES.contains(name) => {
+                let name = name.to_string();
+                change(app, &settings::home(), |s| s.theme = Some(name.clone()), format!("Theme {name}."));
+            }
+            _ => app.info(format!("/theme {}", crate::theme::THEMES.join(" | "))),
+        },
+        "/vim" => {
+            let on = match rest.first() {
+                Some(&"on") => true,
+                Some(&"off") => false,
+                _ => app.settings.vim != Some(true),
+            };
+            app.vim.normal = false;
+            let said = if on { "Vim mode on: Esc for normal mode." } else { "Vim mode off." };
+            change(app, &settings::home(), |s| s.vim = Some(on), said.into());
+        }
         "/allow" => allow(app, rest, argument),
         "/env" => environment(app, argument),
         "/release-notes" => app.info(CHANGELOG.trim()),
@@ -597,6 +615,39 @@ fn branch(app: &mut App) {
     app.entries = entries;
     app.title = if title.is_empty() { "branch".into() } else { format!("{title} (branch)") };
     app.info("Branched: the first tab keeps the conversation as it was.");
+}
+
+fn sandbox(app: &mut App, rest: &[&str]) {
+    use stabia_core::tools::sandbox;
+    let mut settings = sandbox::load();
+    match rest {
+        [] | ["edit"] => {
+            let state = match (settings.enabled, sandbox::bubblewrap()) {
+                (true, Some(_)) => "on: the model's commands run contained",
+                (true, None) => "on, but bubblewrap is not available: commands run NOT contained",
+                (false, _) => "off",
+            };
+            return app.info(format!(
+                "Sandbox {state}. Network {}.\nWritable: the project, /tmp, the package caches{}.\nHidden: the usual credential folders{}.\n\
+                 /sandbox on | off | network on | network off · more folders in ~/.stabia/sandbox.json. Linux only (bubblewrap).",
+                if settings.network { "open" } else { "closed" },
+                settings.writable.iter().map(|w| format!(", {w}")).collect::<String>(),
+                settings.hidden.iter().map(|h| format!(", {h}")).collect::<String>(),
+            ));
+        }
+        ["on"] => settings.enabled = true,
+        ["off"] => settings.enabled = false,
+        ["network", "on"] => settings.network = true,
+        ["network", "off"] => settings.network = false,
+        _ => return app.error("/sandbox [on | off | network on|off]"),
+    }
+    match sandbox::save(&settings) {
+        Ok(()) if settings.enabled && sandbox::bubblewrap().is_none() => {
+            app.error("Saved, but bubblewrap is not available here (Linux only): commands are NOT contained.")
+        }
+        Ok(()) => app.info("Sandbox saved: it holds from the next command."),
+        Err(e) => app.error(e),
+    }
 }
 
 fn status_line(app: &mut App, template: &str) {

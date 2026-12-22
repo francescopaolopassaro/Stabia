@@ -56,7 +56,7 @@ impl Shells {
         lock(&self.0).iter().filter(|s| lock(&s.output).ended.is_none()).count()
     }
 
-    pub(crate) fn start(&self, command: &str, folder: &std::path::Path) -> Result<String, String> {
+    pub(crate) fn start(&self, command: &str, root: &std::path::Path, folder: &std::path::Path) -> Result<String, String> {
         if command.trim().is_empty() {
             return Err("give the command to start".into());
         }
@@ -64,8 +64,11 @@ impl Shells {
             return Err(format!("{AT_ONCE} commands are already running: stop one"));
         }
         let (shell, flags, _) = shell_program();
+        let mut arguments: Vec<String> = flags.iter().map(|f| f.to_string()).collect();
+        arguments.push(command.to_string());
+        let (shell, arguments) = crate::tools::sandbox::wrap(shell, arguments, root, folder);
         let mut process = tokio::process::Command::new(shell);
-        process.args(flags).arg(command).current_dir(folder).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        process.args(arguments).current_dir(folder).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         #[cfg(unix)]
         process.process_group(0);
         let mut child = process.spawn().map_err(|e| e.to_string())?;
@@ -144,9 +147,9 @@ impl Shells {
         }
     }
 
-    pub(crate) async fn call(&self, args: &Value, folder: &std::path::Path) -> Result<String, String> {
+    pub(crate) async fn call(&self, args: &Value, root: &std::path::Path, folder: &std::path::Path) -> Result<String, String> {
         match args["action"].as_str().unwrap_or_default() {
-            "start" => self.start(args["command"].as_str().unwrap_or_default(), folder),
+            "start" => self.start(args["command"].as_str().unwrap_or_default(), root, folder),
             "monitor" => self.monitor(args).await,
             "stop" => {
                 let id = number(&args["id"]).ok_or("give id")?;
@@ -201,10 +204,10 @@ mod tests {
     async fn a_command_is_followed_to_its_end() {
         let shells = Shells::default();
         let here = std::env::temp_dir();
-        shells.start("echo one; echo two-error; echo three", &here).unwrap();
-        let seen = shells.call(&serde_json::json!({"action": "monitor", "id": "1", "pattern": "error", "timeout": 20}), &here).await.unwrap();
+        shells.start("echo one; echo two-error; echo three", &here, &here).unwrap();
+        let seen = shells.call(&serde_json::json!({"action": "monitor", "id": "1", "pattern": "error", "timeout": 20}), &here, &here).await.unwrap();
         assert!(seen.starts_with("two-error"), "{seen}");
-        let rest = shells.call(&serde_json::json!({"action": "monitor", "id": 1, "timeout": 20}), &here).await.unwrap();
+        let rest = shells.call(&serde_json::json!({"action": "monitor", "id": 1, "timeout": 20}), &here, &here).await.unwrap();
         assert!(rest.contains("ended") && !rest.contains("one"), "{rest}");
     }
 }

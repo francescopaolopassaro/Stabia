@@ -61,6 +61,9 @@ struct Args {
     /// MCP servers from this file instead of ~/.stabia/mcp.json
     #[arg(long)]
     mcp_config: Option<std::path::PathBuf>,
+    /// A plugin folder, for this run
+    #[arg(long)]
+    plugin_dir: Vec<std::path::PathBuf>,
     /// Used when the model fails before answering
     #[arg(long)]
     fallback_model: Option<String>,
@@ -230,6 +233,7 @@ async fn main() -> anyhow::Result<()> {
         fallback_provider: args.fallback_provider.take(),
         fallback_model: args.fallback_model.take(),
         effort: args.effort.take(),
+        plugin_dirs: std::mem::take(&mut args.plugin_dir),
     });
     let json_schema = match args.json_schema.take() {
         Some(text) if std::path::Path::new(&text).is_file() => Some(std::fs::read_to_string(text)?),

@@ -13,6 +13,7 @@ pub mod extensions;
 pub mod market;
 pub mod types;
 pub mod memory;
+pub mod plugins;
 #[cfg(test)]
 mod tests;
 

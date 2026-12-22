@@ -72,7 +72,8 @@ pub(crate) fn custom_commands(folders: &[PathBuf]) -> Vec<Custom> {
 
 /// The user's own commands, and the project's when the folder is trusted.
 fn folders(app: &App) -> Vec<PathBuf> {
-    let mut folders = vec![settings::home().join("commands")];
+    let mut folders = crate::overrides::plugin_folders("commands");
+    folders.push(settings::home().join("commands"));
     if app.policy.trust() == TrustState::Trusted {
         folders.push(app.root.join(".stabia").join("commands"));
     }

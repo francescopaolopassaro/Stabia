@@ -58,6 +58,20 @@ fallback; `/roles planner off`.
 
 A paste of 8 lines or 800 characters shows as `[Pasted text #1 +N lines]` and is sent in full.
 
+## Plugins, schedules, sandbox
+
+`/plugins install OWNER/REPO` adds a plugin: a repository holding `commands/`, `skills/`, `agents/` or `mcp.json`.
+It can start programs, so install only what you trust.
+
+Ask Stabia to do something later or every so often ("check the build every 10 minutes"): schedules hold while it is
+open. A bot with a `cron` runs the same way.
+
+`/sandbox on` runs the model's shell commands contained with bubblewrap (Linux only): the project and the package
+caches writable, the rest read-only, credential folders empty. `/sandbox network off` cuts the network too. It does
+not contain plugins, MCP servers, hooks or the file tools.
+
+`/theme light|mono`, `/vim`.
+
 ## Keys
 
 F1 help · F2 next panel · F3 agent · F4 permissions · F5 hide panel · F6 next tab · F7 tasks ·

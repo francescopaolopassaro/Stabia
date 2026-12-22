@@ -593,6 +593,11 @@ impl Tool for ShellExecute {
             })
             .unwrap_or_default();
 
+        // Contained, when `/sandbox` is on.
+        let folder = work_dir.clone().unwrap_or_else(|| ctx.work_dir.clone());
+        let (wrapped, extra_args) = crate::tools::sandbox::wrap(shell, extra_args, &ctx.working_directory, &folder);
+        let program = wrapped.display().to_string();
+
         let spec = RunSpec {
             program: program.clone(),
             arguments: extra_args,

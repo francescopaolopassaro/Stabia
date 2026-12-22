@@ -1,0 +1,138 @@
+//! Shell commands run contained with bubblewrap, after Kodinn CLI: the file system read-only, the
+//! project and the caches writable, the places that hold credentials seen empty. Linux only, as
+//! there; elsewhere commands run as they are and `/sandbox` says so.
+//!
+//! The settings are the user's own (`~/.stabia/sandbox.json`): nothing a project brings can widen
+//! them.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SandboxSettings {
+    pub enabled: bool,
+    pub network: bool,
+    /// Writable besides the project and the caches; `~/` is the home folder.
+    pub writable: Vec<String>,
+    /// Seen empty besides the built-in list.
+    pub hidden: Vec<String>,
+}
+
+impl Default for SandboxSettings {
+    fn default() -> Self {
+        Self { enabled: false, network: true, writable: Vec::new(), hidden: Vec::new() }
+    }
+}
+
+const CACHES: &[&str] = &[".cache", ".nuget/packages", ".npm", ".cargo/registry", ".cargo/git", "go/pkg/mod", ".m2/repository", ".gradle/caches", ".local/share/pnpm", ".yarn"];
+
+const SECRETS: &[&str] = &[
+    ".stabia", ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker/the settings", ".netrc", ".git-credentials",
+    ".config/gh", ".config/hub", ".config/gcloud", ".npmrc", ".pypirc", ".pgpass", ".my.cnf", ".vault-token",
+    ".password-store", ".cargo/credentials", ".cargo/credentials.toml", ".claude/.credentials.json", ".codex/auth.json",
+];
+
+fn file(home: &Path) -> PathBuf {
+    home.join(".stabia").join("sandbox.json")
+}
+
+fn user_home() -> PathBuf {
+    dirs::home_dir().unwrap_or_default()
+}
+
+pub fn load() -> SandboxSettings {
+    std::fs::read_to_string(file(&user_home())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+pub fn save(settings: &SandboxSettings) -> Result<(), String> {
+    let path = file(&user_home());
+    std::fs::create_dir_all(path.parent().ok_or("no home folder")?).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    std::fs::write(path, text).map_err(|e| e.to_string())
+}
+
+/// bubblewrap, when this system can use it.
+pub fn bubblewrap() -> Option<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join("bwrap")).find(|p| p.is_file())
+}
+
+/// The bubblewrap arguments, up to and including `--`. Later mounts win, so: everything read-only,
+/// then what may be written, then the secrets hidden over it.
+fn arguments(settings: &SandboxSettings, home: &Path, root: &Path, folder: &Path) -> Vec<OsString> {
+    let expand = |p: &String| match p.strip_prefix("~/") {
+        Some(rest) => Some(home.join(rest)),
+        None => Some(PathBuf::from(p)).filter(|p| p.is_absolute()),
+    };
+    let mut args: Vec<OsString> = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"].map(Into::into).into();
+    let writable = [root.to_path_buf(), PathBuf::from("/tmp")]
+        .into_iter()
+        .chain(CACHES.iter().map(|c| home.join(c)))
+        .chain(settings.writable.iter().filter_map(expand));
+    for path in writable.filter(|p| p.exists()) {
+        args.extend(["--bind".into(), path.clone().into(), path.into()]);
+    }
+    let hidden = SECRETS.iter().map(|s| home.join(s)).chain(settings.hidden.iter().filter_map(expand));
+    for path in hidden {
+        if path.is_dir() {
+            args.extend(["--tmpfs".into(), path.into()]);
+        } else if path.is_file() {
+            args.extend(["--ro-bind".into(), "/dev/null".into(), path.into()]);
+        }
+    }
+    args.extend(["--unshare-pid".into(), "--new-session".into()]);
+    if !settings.network {
+        args.push("--unshare-net".into());
+    }
+    args.extend(["--chdir".into(), folder.into(), "--".into()]);
+    args
+}
+
+/// The program and arguments that run `program args` in `folder` under the user's sandbox, or as
+/// they are when it is off or unavailable.
+pub fn wrap(program: PathBuf, args: Vec<String>, root: &Path, folder: &Path) -> (PathBuf, Vec<String>) {
+    let settings = load();
+    let Some(bwrap) = bubblewrap().filter(|_| settings.enabled) else {
+        return (program, args);
+    };
+    let mut all: Vec<String> = arguments(&settings, &user_home(), root, folder).iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    all.push(program.to_string_lossy().into_owned());
+    all.extend(args);
+    (bwrap, all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On Linux with bubblewrap: `cargo test -p stabia-core --lib contained -- --ignored`.
+    #[test]
+    #[ignore = "needs bubblewrap"]
+    fn a_contained_command_writes_the_project_and_not_the_home_secrets() {
+        let base = PathBuf::from("/var/tmp").join(format!("stabia-sandbox-{}", uuid::Uuid::new_v4()));
+        let (home, root) = (base.join("home"), base.join("project"));
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(home.join(".ssh/id"), "secret").unwrap();
+        let script = format!(
+            "echo ok > {r}/inside; ls {h}/.ssh; echo no > {h}/outside && echo WROTE",
+            r = root.display(),
+            h = home.display()
+        );
+        let settings = SandboxSettings { enabled: true, ..Default::default() };
+        let out = std::process::Command::new(bubblewrap().expect("bwrap"))
+            .args(arguments(&settings, &home, &root, &root))
+            .args(["/bin/sh", "-c", &script])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(root.join("inside").is_file(), "{said} {}", String::from_utf8_lossy(&out.stderr));
+        assert!(!said.contains("id") && !said.contains("WROTE") && !home.join("outside").exists(), "{said}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

@@ -9,6 +9,8 @@ mod markdown;
 mod prompts;
 mod sessions;
 mod update;
+mod theme;
+mod vim;
 mod usage;
 mod admin;
 mod orchestra;

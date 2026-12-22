@@ -74,39 +74,8 @@ fn block(lines: &mut Vec<Line<'static>>, mark: &str, text: &str, color: Style, w
     }
 }
 
-fn welcome(app: &App, width: usize) -> Vec<Line<'static>> {
-    let inner = width.saturating_sub(2).min(70);
-    if inner < 24 {
-        return vec![Line::styled("✻ STABIA · IA AGENT", style(YELLOW))];
-    }
-    let row = |spans: Vec<Span<'static>>| {
-        let used: usize = spans.iter().map(|s| s.width()).sum();
-        let mut all = vec![Span::styled("│ ", style(BLUE))];
-        all.extend(spans);
-        all.push(Span::styled(format!("{}│", " ".repeat(inner.saturating_sub(used + 1))), style(BLUE)));
-        Line::from(all)
-    };
-    let cut = |text: String| wrap(&text, inner - 3).swap_remove(0);
-    let bold = Modifier::BOLD;
-    vec![
-        Line::styled(format!("╭{}╮", "─".repeat(inner)), style(BLUE)),
-        row(vec![
-            Span::styled("✻ ", style(YELLOW)),
-            Span::styled("STAB", style(SKY).add_modifier(bold)),
-            Span::styled("IA", style(YELLOW).add_modifier(bold)),
-            Span::styled("  IA AGENT", style(YELLOW)),
-        ]),
-        row(vec![]),
-        row(vec![Span::styled(cut("/help for commands · ? for shortcuts".into()), style(MUTED))]),
-        row(vec![Span::styled(cut(format!("cwd: {}", app.policy.root().display())), style(MUTED))]),
-        row(vec![Span::styled(cut(format!("{} · {}", app.provider_name, app.model)), style(MUTED))]),
-        Line::styled(format!("╰{}╯", "─".repeat(inner)), style(BLUE)),
-    ]
-}
-
 fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
-    let mut lines = welcome(app, width);
-    lines.push(Line::default());
+    let mut lines = Vec::new();
     for entry in &app.entries {
         match entry {
             Entry::User(t) => {
@@ -182,17 +151,12 @@ fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-/// Where the wasp lives once the entrance is over.
+/// Where the wasp lives once the entrance is over: the top left corner.
 fn avatar(area: Rect) -> Option<Rect> {
-    let (width, height) = if area.width >= 80 && area.height >= 28 {
-        (24, 11)
-    } else if area.width >= 50 && area.height >= 18 {
-        (16, 7)
-    } else {
-        return None;
-    };
-    Some(Rect::new(area.right() - width - 1, area.y, width, height))
+    (area.width >= 60 && area.height >= 22).then(|| Rect::new(area.x, area.y, AVATAR.0, AVATAR.1))
 }
+
+const AVATAR: (u16, u16) = (16, 7);
 
 fn mood(app: &App) -> Mood {
     if !app.asks.is_empty() || !app.questions.is_empty() || app.mode != Mode::Chat && !app.working {
@@ -218,7 +182,7 @@ const LETTERS: [[u8; 5]; 6] = [
     [0b01110, 0b10001, 0b11111, 0b10001, 0b10001], // A
 ];
 
-/// Draws STABIA with "IA" lit; returns the rows used.
+/// Draws STABIA; returns the rows used.
 fn name(frame: &mut Frame, area: Rect, y: u16) -> u16 {
     let scale: u16 = if area.width >= 76 && area.height >= 36 { 2 } else { 1 };
     let width = 35 * scale;
@@ -232,14 +196,8 @@ fn name(frame: &mut Frame, area: Rect, y: u16) -> u16 {
         let (letter, column, row) = (x / (6 * scale), (x % (6 * scale)) / scale, py / scale);
         (py < height && column < 5 && LETTERS[usize::from(letter)][usize::from(row)] & (0b10000 >> column) != 0)
             .then(|| {
-                // Lighter at the top, deeper at the bottom.
-                let low = py * 2 >= height;
-                match (letter >= 4, low) {
-                    (true, false) => [254, 240, 138],
-                    (true, true) => [250, 204, 21],
-                    (false, false) => [96, 165, 250],
-                    (false, true) => [37, 99, 235],
-                }
+                // White, a little softer at the bottom.
+                if py * 2 >= height { [214, 222, 236] } else { [255, 255, 255] }
             })
     };
     let rows = height.div_ceil(2);
@@ -300,17 +258,35 @@ fn shrink(frame: &mut Frame, app: &App, elapsed: Duration) {
     wasp::render(frame.buffer_mut(), rect, view, Pose { mood: Mood::Idle, ..pose(app) });
 }
 
-const DOCK_WIDTH: u16 = 40;
-
-/// The narrow window's title beside the wasp.
+/// The two lines beside the wasp: who answers, and where.
 fn header(frame: &mut Frame, app: &App, area: Rect) {
-    let brand = Line::from(vec![
-        Span::styled("STAB", style(SKY).add_modifier(Modifier::BOLD)),
-        Span::styled("IA", style(YELLOW).add_modifier(Modifier::BOLD)),
-        Span::styled("  IA AGENT", style(YELLOW)),
+    let outline = Block::bordered().border_type(BorderType::Rounded).border_style(style(BLUE));
+    let framed = area.height >= 4;
+    let inner = if framed { outline.inner(area) } else { area };
+    if framed {
+        frame.render_widget(outline, area);
+    }
+    let white = Style::new().fg(Color::White).add_modifier(Modifier::BOLD);
+    let (word, color) = match mood(app) {
+        Mood::Idle => (" ready ", GREEN),
+        Mood::Working => (" working ", SKY),
+        Mood::Waiting => (" your turn ", YELLOW),
+    };
+    let first = Line::from(vec![
+        Span::styled(" ✻ STABIA", white),
+        Span::styled("  IA AGENT", white),
+        Span::styled(format!("   {} · {}", app.provider_name, app.model), style(SKY)),
     ]);
-    let lines = vec![brand, Line::styled(format!("{} · {}", app.provider_name, app.model), style(MUTED))];
-    frame.render_widget(Paragraph::new(lines), area);
+    let second = Line::styled(
+        format!(" {}  ·  /help for commands  ·  ? for shortcuts", app.policy.root().display()),
+        style(MUTED),
+    );
+    let room = Rect { width: inner.width.saturating_sub(word.len() as u16 + 1), ..inner };
+    frame.render_widget(Paragraph::new(vec![first, second]), room);
+    if inner.width > 40 && inner.height > 0 {
+        let chip = Rect::new(inner.right() - word.len() as u16 - 1, inner.y, word.len() as u16, 1);
+        frame.render_widget(Paragraph::new(Span::styled(word, Style::new().fg(Color::Black).bg(color))), chip);
+    }
 }
 
 /// The open conversations, when there is more than one.
@@ -624,63 +600,42 @@ fn interface(frame: &mut Frame, app: &mut App, with_avatar: bool) {
     app.hits.clear();
     // The bottom row is for the function keys.
     let area = Rect { height: full.height.saturating_sub(1), ..full };
+    // The top: the wasp on the left, beside it the header and under that the menu of the panels.
     let corner = avatar(area);
-    // Wide: a column on the right, the wasp above the docks. Narrow: the wasp in a header.
-    let side = app.dock_shown && area.width >= 110 && corner.is_some();
-    let mut main = area;
+    let left = corner.map_or(0, |c| c.width + 1);
+    let beside = Rect { x: area.x + left, width: area.width - left, ..area };
+    let title = if area.height >= 16 { 4 } else { 2 };
+    let chips = dock::menu_height(app, beside.width).min(area.height / 4);
+    let head = corner.map_or(0, |c| c.height).max(title + chips);
+    header(frame, app, Rect { height: title.min(area.height), ..beside });
+    dock::menu(frame, app, Rect { y: beside.y + title, height: chips, ..beside }.intersection(area));
+    if let Some(corner) = corner.filter(|_| with_avatar) {
+        wasp::render(frame.buffer_mut(), corner, wasp::HEAD, pose(app));
+    }
+    let mut main = Rect { y: area.y + head, height: area.height.saturating_sub(head), ..area };
     if app.chats.len() > 1 {
-        let bar = Rect { height: 1, width: area.width.saturating_sub(corner.map_or(0, |c| c.width + 1)), ..area };
-        tab_bar(frame, app, bar);
+        tab_bar(frame, app, Rect { height: main.height.min(1), ..main });
         main.y += 1;
         main.height = main.height.saturating_sub(1);
     }
-    if side {
-        main.width -= DOCK_WIDTH + 1;
-        let column = Rect::new(main.right() + 1, area.y, DOCK_WIDTH, area.height);
-        if app.chats.len() > 1 {
-            let bar = Rect { width: main.width, height: 1, ..area };
-            frame.render_widget(Clear, Rect { width: area.width - DOCK_WIDTH, ..bar });
-            tab_bar(frame, app, bar);
-        }
-        let wasp_height = corner.map_or(0, |c| c.height);
-        dock::draw(frame, app, Rect::new(column.x, column.y + wasp_height, column.width, column.height - wasp_height));
-    }
-    if let Some(corner) = corner {
-        if with_avatar {
-            wasp::render(frame.buffer_mut(), corner, wasp::HEAD, pose(app));
-            let (word, color) = match mood(app) {
-                Mood::Idle => (" ready ", GREEN),
-                Mood::Working => (" working ", SKY),
-                Mood::Waiting => (" your turn ", YELLOW),
-            };
-            let label = Rect::new(corner.x, corner.bottom().saturating_sub(1), corner.width, 1);
-            frame.render_widget(Paragraph::new(Span::styled(word, Style::new().fg(Color::Black).bg(color))).centered(), label);
-        }
-    }
-    let head = if side { 0 } else { corner.map_or(2, |c| c.height) };
     let typed = app.input.text.matches('\n').count() as u16
         + (app.input.text.len() as u16 / main.width.saturating_sub(6).max(1));
-    let [top, middle, status, input, foot] = Layout::vertical([
-        Constraint::Length(head),
+    let [middle, status, input, foot] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(1),
         Constraint::Length(typed.min(5) + 3),
         Constraint::Length(1),
     ])
     .areas(main);
-    if !side {
-        let mut left = top;
-        if let Some(corner) = corner {
-            left.width = left.width.saturating_sub(corner.width + 2);
-        }
-        header(frame, app, left);
-    }
-
     let lines = transcript(app, usize::from(middle.width));
     let most = lines.len().saturating_sub(usize::from(middle.height));
     app.scroll = app.scroll.min(most);
     let shown: Vec<Line> = lines.into_iter().skip(most - app.scroll).take(usize::from(middle.height)).collect();
     frame.render_widget(Paragraph::new(shown), middle);
+    // An open panel takes the whole room of the conversation.
+    if app.dock_shown {
+        dock::draw(frame, app, middle);
+    }
 
     frame.render_widget(Paragraph::new(working(app)), status);
     composer(frame, app, input);
@@ -700,6 +655,9 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
             shrink(frame, app, elapsed);
         }
         None => interface(frame, app, true),
+    }
+    if elapsed.is_none() {
+        crate::theme::apply(app.settings.theme.as_deref().unwrap_or("default"), frame.buffer_mut());
     }
 }
 

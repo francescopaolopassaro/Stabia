@@ -2,7 +2,9 @@
 //! notebook_edit, github, ops and computer.
 
 pub mod computer;
+pub mod lsp;
 pub mod ops;
+pub mod sandbox;
 pub mod schema;
 pub mod web;
 pub mod worktree;
