@@ -877,9 +877,9 @@ impl Agent {
     }
 
     /// Starts a job of the given type that runs beside the conversation.
-    pub fn background(&self, kind: &str, description: &str, prompt: String) -> Option<usize> {
+    pub fn background(&self, kind: &str, name: &str, description: &str, prompt: String) -> Option<usize> {
         let kind = self.types.iter().find(|t| t.name == kind)?;
-        Some(self.start_background(self.jobs.clone()?, kind, "", description, prompt).0)
+        Some(self.start_background(self.jobs.clone()?, kind, name, description, prompt).0)
     }
 
     fn send_message(&self, args: &Value) -> Result<String, String> {

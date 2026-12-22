@@ -312,9 +312,9 @@ fn tab_bar(frame: &mut Frame, app: &mut App, area: Rect) {
         let title = if chat.title.is_empty() { &chat.model } else { &chat.title };
         let title: String = clean(title).chars().take(18).collect();
         let look = if i == app.active {
-            Style::new().fg(Color::Black).bg(YELLOW).add_modifier(Modifier::BOLD)
+            Style::new().fg(Color::Black).bg(chat.color.map_or(YELLOW, tint)).add_modifier(Modifier::BOLD)
         } else {
-            style(SKY)
+            style(chat.color.map_or(SKY, tint))
         };
         let label = format!(" {} {state} {title} ", i + 1);
         let width = Span::raw(label.as_str()).width() as u16;
@@ -327,6 +327,11 @@ fn tab_bar(frame: &mut Frame, app: &mut App, area: Rect) {
     hits.push((Rect::new(x, area.y, 6, 1).intersection(area), Action::Key(9)));
     app.hits.extend(hits);
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// The colours `/color` offers, in its order.
+fn tint(at: usize) -> Color {
+    [YELLOW, Color::Blue, GREEN, Color::Red, Color::Magenta, Color::Cyan, Color::White][at % 7]
 }
 
 /// The function keys, which can also be clicked.
@@ -377,10 +382,30 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
         TrustState::Trusted => "",
         _ => "not trusted · ",
     };
-    let right = format!("{trust}{}↑ {}↓ · {} ", app.tokens.0, app.tokens.1, app.model);
+    let right = match &app.settings.status_line {
+        Some(template) => {
+            let folder = app.root.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let text = template
+                .replace("{model}", &app.model)
+                .replace("{provider}", &app.provider_name)
+                .replace("{folder}", &folder)
+                .replace("{branch}", &branch(&app.root))
+                .replace("{tokens}", &format!("{}↑ {}↓", app.tokens.0, app.tokens.1));
+            format!("{trust}{} ", clean(&text))
+        }
+        None => format!("{trust}{}↑ {}↓ · {} ", app.tokens.0, app.tokens.1, app.model),
+    };
     let [left, end] = Layout::horizontal([Constraint::Min(1), Constraint::Length(right.chars().count() as u16)]).areas(area);
     frame.render_widget(Paragraph::new(Line::styled(format!("  {mode}"), style(color))), left);
     frame.render_widget(Paragraph::new(Line::styled(right, style(MUTED))).right_aligned(), end);
+}
+
+/// The branch checked out, read from the repository without running git.
+fn branch(root: &std::path::Path) -> String {
+    root.ancestors()
+        .find_map(|f| std::fs::read_to_string(f.join(".git").join("HEAD")).ok())
+        .map(|head| head.trim().rsplit('/').next().unwrap_or_default().chars().take(30).collect())
+        .unwrap_or_default()
 }
 
 fn working(app: &App) -> Line<'static> {
@@ -508,6 +533,7 @@ fn composer(frame: &mut Frame, app: &App, area: Rect) {
         Mode::Pick(_) => " Free Router · choose a provider ",
         Mode::Field { left, .. } if left.is_empty() => " Free Router · key ",
         Mode::Field { .. } => " Free Router · setting ",
+        Mode::Key(_) => " provider key ",
     };
     let border = if app.mode == Mode::Chat { BLUE } else { YELLOW };
     let outline = Block::bordered().border_type(BorderType::Rounded).border_style(style(border)).title(title);

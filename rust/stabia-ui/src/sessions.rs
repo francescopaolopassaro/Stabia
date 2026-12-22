@@ -45,6 +45,23 @@ impl Store {
         Ok(Some(session.id))
     }
 
+    /// Every folder's conversations, the latest first.
+    pub fn all(&self) -> Result<Vec<(String, Saved)>, String> {
+        let sessions = self.0.list_sessions().map_err(|e| e.to_string())?;
+        Ok(sessions
+            .into_iter()
+            .filter_map(|s| {
+                let (folder, title) = s.title.split_once('\n')?;
+                let when = s.updated_at.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string();
+                Some((folder.to_string(), Saved { id: s.id, title: title.to_string(), when }))
+            })
+            .collect())
+    }
+
+    pub fn delete(&self, id: &str) -> Result<(), String> {
+        self.0.delete_session(id).map_err(|e| e.to_string())
+    }
+
     /// This folder's conversations, the latest first.
     pub fn list(&self, root: &Path) -> Result<Vec<Saved>, String> {
         let folder = folder_of(root);

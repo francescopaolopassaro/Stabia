@@ -28,6 +28,10 @@ pub struct Provider {
 pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_style: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_line: Option<String>,
     /// `false` to stay on the installed version.
     #[serde(rename = "autoUpdate", skip_serializing_if = "Option::is_none")]
     pub update: Option<bool>,

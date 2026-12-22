@@ -1,6 +1,10 @@
 //! The panel on the right: a strip to choose a dock, and the dock itself, drawn with boxes,
 //! gauges and bars. Its rows can be acted on with the keyboard or the mouse.
 
+use stabia_core::agents::background::JobState;
+use stabia_core::agents::bots::{Bots, TEMPLATES};
+use stabia_core::agents::team::Status;
+use crate::orchestra::monitor_line;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -25,6 +29,10 @@ pub(crate) enum Tab {
     Agent,
     Permissions,
     Tasks,
+    Swarm,
+    Bots,
+    Tpm,
+    Watchdog,
     Tokens,
     Changes,
     Shell,
@@ -37,10 +45,14 @@ pub(crate) enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 12] = [
+    pub const ALL: [Tab; 16] = [
         Tab::Agent,
         Tab::Permissions,
         Tab::Tasks,
+        Tab::Swarm,
+        Tab::Bots,
+        Tab::Tpm,
+        Tab::Watchdog,
         Tab::Tokens,
         Tab::Changes,
         Tab::Shell,
@@ -57,6 +69,10 @@ impl Tab {
             Tab::Agent => "Agent",
             Tab::Permissions => "Permissions",
             Tab::Tasks => "Tasks",
+            Tab::Swarm => "Swarm",
+            Tab::Bots => "Bots",
+            Tab::Tpm => "TPM",
+            Tab::Watchdog => "Watchdog",
             Tab::Tokens => "Tokens",
             Tab::Changes => "Changes",
             Tab::Shell => "Shell",
@@ -74,6 +90,10 @@ impl Tab {
             Tab::Agent => "✻",
             Tab::Permissions => "◈",
             Tab::Tasks => "☑",
+            Tab::Swarm => "❋",
+            Tab::Bots => "◎",
+            Tab::Tpm => "◔",
+            Tab::Watchdog => "◷",
             Tab::Tokens => "▮",
             Tab::Changes => "±",
             Tab::Shell => "❯",
@@ -494,6 +514,94 @@ fn fill(page: &mut Page, app: &App) {
                 page.marked(mark, color, content);
             }
         }
+        Tab::Swarm => {
+            let jobs = app.jobs.list();
+            page.head(&format!("Workers · {} running", app.jobs.running()));
+            if jobs.is_empty() {
+                page.note("/swarm GOAL fans a goal out");
+            }
+            for job in jobs.iter().rev().take(12) {
+                let (mark, color) = match job.state {
+                    JobState::Running => ("▶", YELLOW),
+                    JobState::Finished(_) => ("☒", GREEN),
+                    _ => ("✗", MUTED),
+                };
+                page.marked(mark, color, &format!("{} · {}", job.name, job.description));
+                if job.state == JobState::Running {
+                    if let Some(step) = job.steps.last() {
+                        page.note(step);
+                    }
+                }
+            }
+            let (name, tasks) = app.board.view();
+            if !name.is_empty() {
+                page.gap();
+                let done = tasks.iter().filter(|t| t.status == Status::Done).count();
+                page.head(&format!("Team {name} · {done} of {}", tasks.len()));
+                page.gauge(done as f64 / tasks.len().max(1) as f64, GREEN);
+                for task in &tasks {
+                    let (mark, color) = match task.status {
+                        Status::Done => ("☒", GREEN),
+                        Status::InProgress => ("▶", YELLOW),
+                        Status::Open => ("☐", MUTED),
+                    };
+                    let owner = if task.owner.is_empty() { String::new() } else { format!(" · {}", task.owner) };
+                    page.marked(mark, color, &format!("#{} {}{owner}", task.id, task.subject));
+                }
+            }
+        }
+        Tab::Bots => {
+            // Read a few times a second at most would be wasted: the list is small.
+            let bots = Bots::new(&crate::settings::home()).load();
+            page.head(&format!("Bots · {}", bots.len()));
+            if bots.is_empty() {
+                page.note("/bots new TEMPLATE makes one");
+            }
+            for bot in &bots {
+                page.marked("◎", SKY, &format!("@{}", bot.handle));
+                page.note(&bot.purpose);
+            }
+            page.gap();
+            page.head("Templates");
+            page.note(&TEMPLATES.iter().map(|t| t.id).collect::<Vec<_>>().join(", "));
+        }
+        Tab::Tpm => {
+            let config = app.guard.tpm.config();
+            page.head(&format!("Tokens a minute · {}", if config.enabled { "on" } else { "off" }));
+            let usage = app.guard.tpm.usage();
+            if usage.is_empty() {
+                page.note("no call yet");
+            }
+            for used in usage {
+                let limit = config.providers.get(&used.provider).copied().unwrap_or_default();
+                page.marked("◔", SKY, &used.provider);
+                page.note(&format!("{} calls · {} tokens in the window", used.calls_in_window, used.tokens_in_window));
+                page.note(&format!("total {} calls · {} tokens", used.total_calls, used.total_tokens));
+                if limit.enabled {
+                    let cap = if limit.tokens > 0 { limit.tokens } else { config.max_tokens_per_window };
+                    let part = (used.tokens_in_window as f64 / cap.max(1) as f64).min(1.0);
+                    page.gauge(part, if part > 0.8 { YELLOW } else { GREEN });
+                }
+                if used.waiting > 0 {
+                    page.note(&format!("{} waiting", used.waiting));
+                }
+            }
+            page.gap();
+            page.note("/tpm PROVIDER CALLS TOKENS limits one");
+        }
+        Tab::Watchdog => {
+            let active = app.guard.watchdog.active();
+            page.head(&format!("Watching · {}", active.len()));
+            for m in &active {
+                page.marked("◷", YELLOW, &monitor_line(m));
+            }
+            page.gap();
+            page.head("Latest");
+            for m in app.guard.watchdog.recent().iter().take(10) {
+                let color = if m.status == "done" { GREEN } else { MUTED };
+                page.marked("·", color, &monitor_line(m));
+            }
+        }
         Tab::Changes => {
             page.head(&format!("Changed files · {}", stats.changed.len()));
             for (title, times) in stats.changed.iter().rev() {
@@ -561,6 +669,7 @@ fn strip(frame: &mut Frame, app: &mut App, area: Rect) {
         let badge = match tab {
             Tab::Tasks => app.stats.tasks.iter().filter(|t| t.1 != "completed").count(),
             Tab::Changes => app.stats.changed.len(),
+            Tab::Swarm => app.jobs.running(),
             Tab::Privacy => app.shield.hidden(),
             _ => 0,
         };
@@ -582,7 +691,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     if area.height < 8 {
         return;
     }
-    let [top, body] = Layout::vertical([Constraint::Length(4), Constraint::Min(0)]).areas(area);
+    let [top, body] = Layout::vertical([Constraint::Length(6), Constraint::Min(0)]).areas(area);
     strip(frame, app, top);
     let hint = if app.dock_focus { " ↑↓ Enter · Esc leaves " } else { " F2 next · F5 hide " };
     let outline = Block::bordered()

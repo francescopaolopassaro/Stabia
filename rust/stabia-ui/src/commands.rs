@@ -11,6 +11,7 @@ use crate::app::{Action, Entry, App, Mode, Msg};
 use crate::dock::Tab;
 use crate::extra;
 use crate::work;
+use crate::{admin, orchestra};
 use crate::settings::{self, Provider, Settings};
 
 /// The menu shown while typing a command.
@@ -39,6 +40,35 @@ pub const MENU: &[(&str, &str)] = &[
     ("/tasks", "background agents"),
     ("/agents", "the sub-agent types"),
     ("/memory", "the notes kept across sessions"),
+    ("/swarm", "fan a goal out to workers"),
+    ("/team", "plan, build, review, test with a team"),
+    ("/bots", "ready-made workers"),
+    ("/tpm", "calls and tokens a minute"),
+    ("/watchdog", "the requests being watched"),
+    ("/providers", "add, test, remove providers"),
+    ("/sessions", "saved conversations"),
+    ("/rewind", "take back the last turn's file changes"),
+    ("/btw", "a side question"),
+    ("/next", "the suggested next step"),
+    ("/pr", "open a pull request"),
+    ("/background", "a goal that runs beside"),
+    ("/branch", "carry on in a second tab"),
+    ("/cd", "work in another folder"),
+    ("/add-dir", "allow reading another folder"),
+    ("/allow", "allow in advance"),
+    ("/open", "open a file or folder"),
+    ("/ide", "open in your editor"),
+    ("/config", "where the settings are"),
+    ("/doctor", "check that all is well"),
+    ("/env", "environment variables, secrets hidden"),
+    ("/output-style", "how answers are written"),
+    ("/statusline", "what the bottom line shows"),
+    ("/autocompact", "when to summarise by itself"),
+    ("/magicdocs", "living documents"),
+    ("/workflows", "your saved workflows"),
+    ("/tag", "label this session"),
+    ("/color", "colour this tab"),
+    ("/release-notes", "what changed in Stabia"),
     ("/context", "what fills the context"),
     ("/status", "folder, model, mode, branch"),
     ("/diff", "what changed in the working tree"),
@@ -90,6 +120,17 @@ Commands
   /shell [COMMAND]          a terminal; or one command, told to the agent
   /tasks [stop|output N]    background agents
   /agents [NAME|send NAME PROMPT|edit]
+  /swarm [GOAL]             fan a goal out to workers; without one, watch them
+  /team GOAL                planner, builders, reviewer and tester
+  /bots                     ready-made workers: run, swarm, split a document
+  /mode agent single|fan-out
+  /tpm · /watchdog          rate limits; the requests being watched
+  /providers [add|key|default|test|remove]
+  /sessions [new|resume|all|delete|export] · /branch · /rewind
+  /btw QUESTION · /next · /background GOAL · /pr [BASE]
+  /cd · /add-dir · /allow · /open · /ide
+  /config · /doctor · /env · /output-style · /statusline · /autocompact
+  /magicdocs · /workflows · /tag · /color · /release-notes · /feedback
   /memory [open|forget N]   the notes kept across sessions
   /context · /status        what fills the context; folder, model, branch
   /diff [--staged] [PATH]   what changed
@@ -135,6 +176,20 @@ pub(crate) fn run(app: &mut App, line: &str) {
             }
             None => app.error("A turn is running: stop it first (Esc)."),
         },
+        "/mode" if first == "agent" => {
+            let on = match rest.get(1).map(|w| w.to_lowercase()).as_deref() {
+                Some("single") => false,
+                Some("fan-out") => true,
+                _ => return app.error("/mode agent single | fan-out"),
+            };
+            match app.agent.as_mut() {
+                Some(agent) => {
+                    agent.set_delegation(on);
+                    app.info(if on { "Sub-agents and teams allowed." } else { "This agent works alone." });
+                }
+                None => app.error("A turn is running: stop it first (Esc)."),
+            }
+        }
         "/mode" => {
             let wanted = rest.iter().last().map(|w| w.to_lowercase()).unwrap_or_default();
             let all = [EditMode::AlwaysAsk, EditMode::AcceptEdits, EditMode::Plan, EditMode::Auto];
@@ -237,6 +292,8 @@ pub(crate) fn run(app: &mut App, line: &str) {
         "/rename" => extra::rename(app, line[command.len()..].trim()),
         "/commands" => extra::list_custom(app),
         "/version" | "/about" => app.info(format!("Stabia {}", env!("CARGO_PKG_VERSION"))),
+        _ if orchestra::run(app, &command, &rest, line[command.len()..].trim()) => {}
+        _ if admin::run(app, &command, &rest, line[command.len()..].trim()) => {}
         _ if extra::prompt_command(app, &command, line[command.len()..].trim()) => {}
         _ => app.error(format!("Unknown command {command}: /help lists them.")),
     }
@@ -467,8 +524,33 @@ fn ask_field(app: &mut App, no_signup: bool) {
     app.info(question);
 }
 
+/// Seals the key typed for a saved provider.
+fn keep_key(app: &mut App, name: &str, key: &str) {
+    app.mode = Mode::Chat;
+    if key.is_empty() {
+        return app.info("No key changed.");
+    }
+    let home = settings::home();
+    let done = Settings::load(&home).and_then(|mut saved| {
+        let old = saved.providers.get(name).ok_or("no such provider")?;
+        let mut new = Provider::new(old.kind, old.model.clone(), old.base_url.clone(), Some(key))?;
+        new.thinking = old.thinking.clone();
+        saved.providers.insert(name.to_string(), new);
+        saved.save(&home)?;
+        Ok(saved)
+    });
+    match done {
+        Ok(saved) => {
+            app.settings = saved;
+            app.info(format!("Key of {name} saved, sealed. /providers test {name} tries it."));
+        }
+        Err(e) => app.error(format!("not saved: {e}")),
+    }
+}
+
 pub(crate) fn wizard_answer(app: &mut App, answer: String) {
     match app.mode.clone() {
+        Mode::Key(name) => keep_key(app, &name, &answer),
         Mode::Chat => {}
         Mode::Pick(_) if answer.is_empty() => {}
         Mode::Pick(_) => choose(app, &answer),

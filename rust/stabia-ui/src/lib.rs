@@ -10,6 +10,8 @@ mod prompts;
 mod sessions;
 mod update;
 mod usage;
+mod admin;
+mod orchestra;
 mod work;
 mod settings;
 mod view;

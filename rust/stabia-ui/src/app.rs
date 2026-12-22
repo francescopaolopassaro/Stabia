@@ -22,7 +22,9 @@ use stabia_core::agents::checkpoints::Checkpoints;
 use stabia_core::agents::memory::Memory;
 use stabia_core::agents::types::agent_types;
 use stabia_core::llm::thinking;
-use crate::{usage, work};
+use stabia_core::llm::guard::{Guard, Guarded, Tpm};
+use stabia_core::agents::team::Board;
+use crate::{admin, usage, work};
 use stabia_core::agents::{Agent, AgentEvent, AgentSink, SendOutcome, SendResult, Inbox};
 use stabia_core::compressor::squeeze::{CodeMode, Squeezer, TERSE};
 use stabia_core::privacy_guard::shield::{Shield, Shielded};
@@ -94,11 +96,13 @@ pub(crate) enum Mode {
     Pick(Vec<String>),
     /// Free Router wizard: asking for the settings in `left`, then for the key.
     Field { provider: String, left: Vec<String>, settings: Vec<(String, String)> },
+    /// The key of this saved provider.
+    Key(String),
 }
 
 impl Mode {
     pub fn is_secret(&self) -> bool {
-        matches!(self, Mode::Field { left, .. } if left.is_empty())
+        matches!(self, Mode::Key(_)) || matches!(self, Mode::Field { left, .. } if left.is_empty())
     }
 }
 
@@ -288,6 +292,10 @@ pub(crate) struct Chat {
     pub aside: Arc<dyn LlmProvider>,
     pub jobs: Jobs,
     pub checkpoints: Checkpoints,
+    pub board: Board,
+    /// Set with `/tag` and `/color`.
+    pub label: String,
+    pub color: Option<usize>,
     /// Where usage is recorded, and for which folder; nowhere in tests.
     ledger: Option<(PathBuf, String)>,
 }
@@ -419,7 +427,9 @@ impl Chat {
                 self.stats.log(&text);
                 match self.entries.last_mut() {
                     // A countdown replaces itself instead of piling up.
-                    Some(Entry::Notice(last)) if text.contains("every route is resting") && last.contains("every route is resting") => {
+                    Some(Entry::Notice(last))
+                        if ["every route is resting", "retrying in"].iter().any(|w| text.contains(w) && last.contains(w)) =>
+                    {
                         *last = text;
                     }
                     _ => self.push(Entry::Notice(text)),
@@ -439,6 +449,7 @@ impl Chat {
             }
             AgentEvent::Tasks(tasks) => self.stats.tasks = tasks,
             AgentEvent::Compacted => self.push(Entry::Notice("conversation compacted to a summary".into())),
+            AgentEvent::Message { from } => self.push(Entry::Notice(format!("message from {from}"))),
             AgentEvent::BackgroundDone { id, description } => {
                 self.push(Entry::Notice(format!("background agent #{id} ({description}) has ended")));
             }
@@ -469,6 +480,8 @@ pub(crate) struct App {
     pub dock_row: usize,
     pub dock_rows: Vec<Action>,
     pub mouse: bool,
+    /// The rate limit and watchdog every tab shares.
+    pub guard: Arc<Guard>,
     /// `/shell` asked for a terminal.
     pub shell_requested: bool,
     /// A wizard or `/freerouter` task is running.
@@ -618,10 +631,17 @@ impl App {
         let model = provider.model_id().to_string();
         let window = if provider.provider_id() == "free-router" { self.router.suggested_window() } else { DEFAULT_WINDOW };
         // Everything that goes to a model passes through the shield.
-        let provider: Arc<dyn LlmProvider> = Arc::new(Shielded::new(provider, Arc::clone(&self.shield)));
+        let provider = self.wrapped(provider_id, provider);
+        let board = Board::default();
         let aside = Arc::clone(&provider);
         let (jobs, checkpoints) = (Jobs::default(), Checkpoints::default());
         let mut prompt = system_prompt(&self.root, trusted);
+        if let Some(wanted) = &self.settings.output_style {
+            let styles = admin::styles(&[home.join("output-styles")]);
+            if let Some(style) = styles.iter().find(|s| s.name == *wanted && !s.prompt.is_empty()) {
+                prompt.push_str(&format!("\n\n# Output style: {}\n{}", style.name, style.prompt));
+            }
+        }
         if self.squeezer.config().enabled && self.squeezer.config().terse {
             prompt.push_str("\n\n");
             prompt.push_str(TERSE);
@@ -642,6 +662,7 @@ impl App {
         .with_inbox(Arc::clone(&inbox))
         .with_jobs(jobs.clone())
         .with_checkpoints(checkpoints.clone())
+        .with_board(board.clone())
         .with_agent_types(agent_types(&work::type_folders(&self.root, trusted)))
         .with_memory(Memory::new(&home, &self.root));
         if !cfg!(test) {
@@ -671,6 +692,9 @@ impl App {
             aside,
             jobs,
             checkpoints,
+            board,
+            label: String::new(),
+            color: None,
             ledger: (!cfg!(test)).then(|| (home.join("usage.jsonl"), self.root.display().to_string())),
         }
     }
@@ -687,6 +711,14 @@ impl App {
         Ok(())
     }
 
+    /// Privacy inside, rate limit and watchdog outside.
+    fn wrapped(&self, id: &str, provider: Arc<dyn LlmProvider>) -> Arc<dyn LlmProvider> {
+        let local = model_config(id, Some(provider.model_id()), None, &self.settings)
+            .is_ok_and(|c| matches!(c.kind, ProviderKind::Ollama | ProviderKind::Desireeia));
+        let shielded = Arc::new(Shielded::new(provider, Arc::clone(&self.shield)));
+        Arc::new(Guarded::new(shielded, Arc::clone(&self.guard), local))
+    }
+
     /// Has another model, or the same at another level, answer this tab.
     pub fn switch_model(&mut self, id: &str, model: Option<&str>, level: Option<&str>) -> Result<(), String> {
         if self.agent.is_none() {
@@ -697,7 +729,7 @@ impl App {
         self.model = provider.model_id().to_string();
         self.provider_id = id.to_string();
         self.thinking = level.map(str::to_string);
-        let provider: Arc<dyn LlmProvider> = Arc::new(Shielded::new(provider, Arc::clone(&self.shield)));
+        let provider = self.wrapped(id, provider);
         self.aside = Arc::clone(&provider);
         if let Some(agent) = self.agent.as_mut() {
             agent.swap_provider(provider);
@@ -709,11 +741,23 @@ impl App {
     pub fn start_background(&mut self, kind: &str, prompt: &str) {
         let description: String = prompt.chars().take(60).collect();
         let started = match &self.agent {
-            Some(agent) => agent.background(kind, &description, prompt.to_string()),
+            Some(agent) => agent.background(kind, "", &description, prompt.to_string()),
             None => return self.error("A turn is running: stop it first (Esc)."),
         };
         match started {
             Some(id) => self.info(format!("Started #{id}: /tasks shows it.")),
+            None => self.error(format!("No agent type '{kind}'.")),
+        }
+    }
+
+    /// Starts a background agent the team calls `name`.
+    pub fn start_named(&mut self, kind: &str, name: &str, description: &str, prompt: String) {
+        let started = match &self.agent {
+            Some(agent) => agent.background(kind, name, description, prompt),
+            None => return self.error("A turn is running: stop it first (Esc)."),
+        };
+        match started {
+            Some(id) => self.info(format!("Started {name} (#{id}): /swarm shows the workers.")),
             None => self.error(format!("No agent type '{kind}'.")),
         }
     }
@@ -872,7 +916,7 @@ impl App {
         match message {
             Msg::Agent(id, event) => {
                 if let Some(at) = self.chats.iter().position(|c| c.id == id) {
-                    let ended = matches!(event, AgentEvent::BackgroundDone { .. });
+                    let ended = matches!(event, AgentEvent::BackgroundDone { .. } | AgentEvent::Message { .. });
                     self.chats[at].agent_event(event);
                     if ended {
                         self.run_waiting(at);
@@ -1404,6 +1448,10 @@ impl App {
             dock_row: 0,
             dock_rows: Vec::new(),
             mouse: true,
+            guard: Arc::new(Guard {
+                tpm: if cfg!(test) { Tpm::default() } else { Tpm::load(settings::home().join("tpm.json")) },
+                ..Default::default()
+            }),
             shell_requested: false,
             working: false,
             started: Instant::now(),

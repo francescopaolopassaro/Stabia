@@ -12,7 +12,7 @@ use crate::app::{App, Entry, Mode, Msg};
 use crate::settings::{self, Settings};
 
 const COLORS: &[&str] = &["yellow", "blue", "green", "red", "magenta", "cyan", "white"];
-const CHANGELOG: &str = include_str!("../../CHANGELOG.md");
+const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 
 /// The command and its line; `false` when it is not one of these.
 pub(crate) fn run(app: &mut App, command: &str, rest: &[&str], argument: &str) -> bool {
@@ -523,7 +523,7 @@ fn environment(app: &mut App, filter: &str) {
                 "••••••".into()
             } else {
                 // A value can carry a credential whatever its name is.
-                app.shield.redact(&value).chars().take(100).collect()
+                app.shield.mask(&value).chars().take(100).collect()
             };
             format!("  {name}={value}")
         })

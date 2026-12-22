@@ -18,7 +18,7 @@ const SHOWN_LINES: usize = 200;
 pub(crate) struct Custom {
     pub name: String,
     pub description: String,
-    body: String,
+    pub body: String,
 }
 
 impl Custom {
