@@ -18,7 +18,7 @@ use once_cell::sync::Lazy;
 fn mod97(digits: &[u8]) -> i32 {
     let mut rem = 0i32;
     for &d in digits {
-        rem = ((rem * 10) + (d as i32)) % 97;
+        rem = ((rem * 10) + i32::from(d - b'0')) % 97;
     }
     rem
 }
@@ -117,7 +117,7 @@ pub mod V {
                 if idx >= 26 {
                     return false;
                 }
-                sum += ODD_L[idx];
+                sum += if odd_pos { ODD_L[idx] } else { idx as i32 };
             }
         }
         let expected_check = (b'A' + (sum % 26) as u8) as char;
@@ -781,19 +781,20 @@ mod tests {
     #[test]
     fn test_validate_cf_it_valid() {
         let v = ValidatorRegistry::try_get("CF_IT").unwrap();
-        assert!(v("RSSMRA80A01Z50B")); // Mario Rossi example
+        assert!(v("RSSMRA80A01H501U")); // Mario Rossi example
     }
 
     #[test]
     fn test_validate_cf_it_invalid() {
         let v = ValidatorRegistry::try_get("CF_IT").unwrap();
-        assert!(!v("RSSMRA80A01Z50C")); // wrong check character
+        assert!(!v("RSSMRA80A01H501X")); // wrong check character
     }
 
     #[test]
     fn test_validate_piva_it_valid() {
         let v = ValidatorRegistry::try_get("PIVA_IT").unwrap();
-        assert!(v("01234567891"));
+        assert!(v("01234567897"));
+        assert!(!v("01234567891"));
     }
 
     #[test]

@@ -279,9 +279,9 @@ mod persistence_tests {
 
     #[test]
     fn a_session_and_its_tool_calls_survive_a_round_trip() {
-        let path = std::env::temp_dir().join(format!("stabia-{}.db", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("stabia-{}", uuid::Uuid::new_v4()));
         {
-            let mut manager = SessionManager::new(path.clone()).unwrap();
+            let mut manager = SessionManager::new(&path).unwrap();
             let session = manager.create_session("t").unwrap();
             let mut call = ChatMessage::assistant("");
             call.tool_calls.push(ToolCall { id: "a".into(), name: "read".into(), arguments: serde_json::json!({"p": 1}) });
@@ -293,6 +293,6 @@ mod persistence_tests {
             manager.delete_session(&session.id).unwrap();
             assert!(manager.get_session(&session.id).unwrap().is_none());
         }
-        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(path);
     }
 }

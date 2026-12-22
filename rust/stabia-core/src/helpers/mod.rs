@@ -123,7 +123,7 @@ mod tests {
 
     #[test]
     fn escape_chars() {
-        assert_eq!(Escape(r"\*_[]"), r"\`*_[]");
+        assert_eq!(Escape(r"\*_[]"), r"\\\*\_\[\]");
     }
 
     #[test]

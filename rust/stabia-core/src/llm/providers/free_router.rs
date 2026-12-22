@@ -72,6 +72,8 @@ struct Models {
 #[serde(rename_all = "camelCase")]
 struct CatalogModel {
     provider: String,
+    /// Missing in part of the catalog's entries, which are then unusable.
+    #[serde(default)]
     id: String,
     intelligence_rank: Option<i64>,
     speed_rank: Option<i64>,
@@ -170,7 +172,7 @@ impl FreeRouterProvider {
             if base_url.is_empty() || base_url.contains('{') || cooling(&p.id, "") {
                 continue;
             }
-            for m in self.models.iter().filter(|m| m.provider == p.id) {
+            for m in self.models.iter().filter(|m| m.provider == p.id && !m.id.is_empty()) {
                 if wanted.is_some_and(|w| {
                     !w.eq_ignore_ascii_case(&m.id) && !w.eq_ignore_ascii_case(&format!("{}/{}", p.id, m.id))
                 }) || (!key.models.is_empty() && !key.models.contains(&m.id))

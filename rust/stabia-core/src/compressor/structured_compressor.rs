@@ -442,7 +442,7 @@ pub fn tidy_whitespace(input: &str) -> String {
         last_blank = 0;
 
         // Collapse internal multiple spaces (outside strings)
-        let collapsed = collapse_whitespace(trimmed);
+        let collapsed = collapse_whitespace(trimmed.trim_start());
         output.push_str(&collapsed);
         output.push('\n');
     }

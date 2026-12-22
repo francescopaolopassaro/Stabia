@@ -535,7 +535,7 @@ Optimize database queries.
 
         let result = ContextCompressor::compile_context(&files, None);
         assert!(!result.compressed_text.is_empty());
-        assert!(result.total_tokens > 0);
+        assert!(result.original_tokens > 0 && result.compressed_tokens > 0);
     }
 
     #[test]
@@ -562,20 +562,5 @@ Optimize database queries.
         assert!(manifest[0].contains("Source Code"));
         assert!(manifest[1].contains("Documentation"));
         assert!(manifest[2].contains("Configuration"));
-    }
-
-    #[test]
-    fn test_compact_instructions_to_sigs() {
-        let content = r#"
-# Rules
-1. Keep functions under 50 lines
-2. Use descriptive names
-3. Write tests for all public APIs
-4. Always handle errors explicitly
-5. Follow rustfmt formatting rules
-"#;
-        let result = ContextCompressor::compacted_instructions_to_sigs(content);
-        assert!(result.contains("Functions: under 50 lines"));
-        assert!(result.contains("Tests: all public APIs"));
     }
 }

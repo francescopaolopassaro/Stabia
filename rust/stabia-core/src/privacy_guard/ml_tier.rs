@@ -185,12 +185,12 @@ mod tests {
 
     #[test]
     fn test_ml_label_categories_email() {
-        assert!(ML_LABEL_CATEGORIES.allows(Some("Email"), "email address"));
+        assert!(ML_LABEL_CATEGORIES.allows(Some("email address"), "Email"));
     }
 
     #[test]
     fn test_ml_label_categories_phone() {
-        assert!(ML_LABEL_CATEGORIES.allows(Some("Phone E.164"), "phone number"));
+        assert!(ML_LABEL_CATEGORIES.allows(Some("phone number"), "Phone E.164"));
     }
 
     #[test]

@@ -4,7 +4,11 @@ pub fn parse_pkl(text: &str) -> anyhow::Result<Value> {
     let buf: Box<[u8]> = text.as_bytes().into();
     let mut pos = Position::new(buf);
     skip_comments_and_whitespace(&mut pos);
-    let result = parse_value(&mut pos)?;
+    let result = if starts_with_property(&mut pos) {
+        parse_properties(&mut pos)?
+    } else {
+        parse_value(&mut pos)?
+    };
     skip_comments_and_whitespace(&mut pos);
     if !pos.is_at_end() {
         anyhow::bail!(
@@ -13,6 +17,35 @@ pub fn parse_pkl(text: &str) -> anyhow::Result<Value> {
         );
     }
     Ok(result)
+}
+
+/// A module written as top-level `name: value` lines, without enclosing braces.
+fn starts_with_property(pos: &mut Position) -> bool {
+    let start = pos.offset;
+    let named = read_identifier(pos).is_some() && {
+        skip_comments_and_whitespace(pos);
+        pos.peek() == Some(b':')
+    };
+    pos.offset = start;
+    named
+}
+
+fn parse_properties(pos: &mut Position) -> anyhow::Result<Value> {
+    let mut map = serde_json::Map::new();
+    while !pos.is_at_end() {
+        let Some(name) = read_identifier(pos) else {
+            anyhow::bail!("Expected a property name at byte {}", pos.offset);
+        };
+        skip_comments_and_whitespace(pos);
+        pos.expect(b":")?;
+        map.insert(String::from_utf8(name)?, parse_value(pos)?);
+        skip_comments_and_whitespace(pos);
+        if matches!(pos.peek(), Some(b',' | b';')) {
+            pos.advance();
+            skip_comments_and_whitespace(pos);
+        }
+    }
+    Ok(Value::Object(map))
 }
 
 struct Position {

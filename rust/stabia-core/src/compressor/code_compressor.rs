@@ -181,7 +181,9 @@ impl CodeCompressor {
         // Step 3: remove consecutive blank lines
         result = Self::compact_blank_lines(&result);
 
-        let meta = CodeCompressionResult::new(orig_lines, &result);
+        let mut meta = CodeCompressionResult::new(orig_lines, &result);
+        // Removing inline comments saves text without saving lines.
+        meta.had_effect |= result.len() * 50 < content.len() * 49;
         (result, Some(meta))
     }
 
