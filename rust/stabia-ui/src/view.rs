@@ -26,6 +26,8 @@ pub(crate) const SKY: Color = Color::Rgb(96, 165, 250);
 pub(crate) const MUTED: Color = Color::Rgb(120, 132, 156);
 pub(crate) const GREEN: Color = Color::Rgb(110, 200, 130);
 pub(crate) const RED: Color = Color::Rgb(240, 110, 100);
+const VIOLET: Color = Color::Rgb(175, 135, 255);
+const TEAL: Color = Color::Rgb(72, 180, 170);
 
 pub(crate) fn style(color: Color) -> Style {
     Style::new().fg(color)
@@ -107,7 +109,16 @@ fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
     lines.push(Line::default());
     for entry in &app.entries {
         match entry {
-            Entry::User(t) => block(&mut lines, ">", t, style(MUTED), width),
+            Entry::User(t) => {
+                for (i, row) in wrap(t, width.saturating_sub(2)).into_iter().enumerate() {
+                    let mark = if i == 0 { "> " } else { "  " };
+                    let fill = width.saturating_sub(Span::raw(row.as_str()).width() + 2);
+                    lines.push(Line::styled(
+                        format!("{mark}{row}{}", " ".repeat(fill)),
+                        Style::new().fg(Color::Rgb(220, 224, 232)).bg(Color::Rgb(45, 50, 62)),
+                    ));
+                }
+            }
             Entry::Assistant(t) => {
                 for (i, row) in markdown::render(t.trim_end(), width.saturating_sub(2)).into_iter().enumerate() {
                     let mark = if i == 0 { "⏺ " } else { "  " };
@@ -372,12 +383,7 @@ fn keys_bar(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn footer(frame: &mut Frame, app: &App, area: Rect) {
-    let (mode, color) = match app.policy.edits() {
-        EditMode::AlwaysAsk => ("? for shortcuts · shift+tab to cycle modes", MUTED),
-        EditMode::AcceptEdits => ("⏵⏵ accept edits on (shift+tab to cycle)", GREEN),
-        EditMode::Plan => ("⏸ plan mode on (shift+tab to cycle)", SKY),
-        EditMode::Auto => ("⏵⏵ auto mode on (shift+tab to cycle)", YELLOW),
-    };
+    let (mode, color) = mode_line(app.policy.edits());
     let mut trust = match app.policy.trust() {
         TrustState::Trusted => String::new(),
         _ => "not trusted · ".to_string(),
@@ -408,6 +414,16 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(Line::styled(right, style(MUTED))).right_aligned(), end);
 }
 
+/// What is said under the input for each mode, and its colour (also the input's border).
+fn mode_line(mode: EditMode) -> (&'static str, Color) {
+    match mode {
+        EditMode::AlwaysAsk => ("? for shortcuts · shift+tab to cycle modes", MUTED),
+        EditMode::AcceptEdits => ("⏵⏵ accept edits on (shift+tab to cycle)", VIOLET),
+        EditMode::Plan => ("⏸ plan mode on (shift+tab to cycle)", TEAL),
+        EditMode::Auto => ("⏵⏵ auto mode on (shift+tab to cycle)", YELLOW),
+    }
+}
+
 /// The branch checked out, read from the repository without running git.
 fn branch(root: &std::path::Path) -> String {
     root.ancestors()
@@ -423,7 +439,11 @@ fn working(app: &App) -> Line<'static> {
     if app.busy() {
         let star = ["·", "✢", "✳", "✶", "✻", "✽"];
         let beat = (app.started.elapsed().as_millis() / 120) as usize % star.len();
-        let since = if app.cancel.is_some() { format!("{}s · ", app.turn.elapsed().as_secs()) } else { String::new() };
+        let since = if app.cancel.is_some() {
+            format!("{}s · ↓ {} tokens · ", app.turn.elapsed().as_secs(), app.tokens.1)
+        } else {
+            String::new()
+        };
         return Line::from(vec![
             Span::styled(format!("{} Buzzing…", star[beat]), style(YELLOW)),
             Span::styled(format!(" ({since}esc to interrupt)"), style(MUTED)),
@@ -543,7 +563,11 @@ fn composer(frame: &mut Frame, app: &App, area: Rect) {
         Mode::Field { .. } => " Free Router · setting ",
         Mode::Key(_) => " provider key ",
     };
-    let border = if app.mode == Mode::Chat { BLUE } else { YELLOW };
+    let border = match (&app.mode, app.policy.edits()) {
+        (Mode::Chat, EditMode::AlwaysAsk) => MUTED,
+        (Mode::Chat, mode) => mode_line(mode).1,
+        _ => YELLOW,
+    };
     let outline = Block::bordered().border_type(BorderType::Rounded).border_style(style(border)).title(title);
     let mut inner = outline.inner(area);
     frame.render_widget(outline, area);

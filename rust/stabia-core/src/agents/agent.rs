@@ -16,6 +16,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::cognition::{self, Cognition};
+use crate::decision::Decisions;
 use super::background::{JobState, Jobs};
 use super::checkpoints::Checkpoints;
 use crate::browser::{BrowserTool, Guardrail};
@@ -109,6 +110,7 @@ pub struct SendResult {
 pub type Inbox = Arc<Mutex<Vec<String>>>;
 
 pub struct Agent {
+    decisions: Option<Arc<Decisions>>,
     cognition: Option<Arc<Cognition>>,
     provider: Arc<dyn LlmProvider>,
     tools: ToolRegistry,
@@ -287,6 +289,7 @@ impl Agent {
             board: Board::default(),
             browser: None,
             cognition: None,
+            decisions: None,
             name: "lead".into(),
             lead: Inbox::default(),
             team: None,
@@ -325,6 +328,12 @@ impl Agent {
     /// Layered memory: recalled before a prompt, written by the agent and after each task.
     pub fn with_cognition(mut self, cognition: Arc<Cognition>) -> Self {
         self.cognition = Some(cognition);
+        self
+    }
+
+    /// A local model that advises on risk, routing and how bad a failure is.
+    pub fn with_decisions(mut self, decisions: Arc<Decisions>) -> Self {
+        self.decisions = Some(decisions);
         self
     }
 
@@ -627,7 +636,18 @@ impl Agent {
         let prompt: String = prompt.into();
         let recalled = self.recall_for(&prompt);
         let started = self.messages.len();
-        self.messages.push(ChatMessage::user(format!("{prompt}{recalled}")));
+        let hint = match self.decisions.as_ref().filter(|_| self.delegates) {
+            Some(decisions) => {
+                let tools: Vec<(String, String)> = self
+                    .tool_definitions()
+                    .into_iter()
+                    .map(|t| (t.name, t.description.chars().take(120).collect()))
+                    .collect();
+                decisions.next_tool(&prompt, &tools).await.map(|t| format!("\n\n(A local model suggests starting with {t}.)"))
+            }
+            None => None,
+        };
+        self.messages.push(ChatMessage::user(format!("{prompt}{recalled}{}", hint.unwrap_or_default())));
         let result = self.work(cancel).await;
         self.remember_episode(&prompt, started, &result);
         result
@@ -865,7 +885,12 @@ impl Agent {
             name: call.name.clone(),
             arguments: call.arguments.clone(),
         });
-        let (ok, output) = self.gated(call).await;
+        let (ok, mut output) = self.gated(call).await;
+        if let Some(decisions) = self.decisions.as_ref().filter(|_| !ok && call.name == "shell_execute") {
+            if let Some(level) = decisions.severity(&output).await.filter(|l| *l >= 3) {
+                output.push_str(&format!("\nLocal criticality estimate: {}. Fix this first.", crate::decision::LEVELS[level]));
+            }
+        }
         self.sink.event(AgentEvent::ToolFinished {
             id: call.id.clone(),
             name: call.name.clone(),
@@ -928,7 +953,15 @@ impl Agent {
             return (false, reason);
         }
         let mut args = call.arguments.clone();
-        let requests = self.policy.requests_for(&call.name, &mut args);
+        let mut requests = self.policy.requests_for(&call.name, &mut args);
+        if let Some(decisions) = &self.decisions {
+            for request in &mut requests {
+                let target = request.subject.clone().unwrap_or_else(|| request.display.clone());
+                if request.subject.is_some() && decisions.risky(&call.name, &target).await == Some(true) {
+                    request.display = format!("⚠ the local model finds this risky · {}", request.display);
+                }
+            }
+        }
         let mut approved = Vec::new();
         for request in &requests {
             if let PermissionOutcome::Denied(reason) = self.gate.check(&self.policy, request).await {
@@ -983,7 +1016,15 @@ impl Agent {
 
     async fn run_task(&self, arguments: &Value) -> (bool, String) {
         let text = |key: &str| arguments[key].as_str().unwrap_or_default().to_string();
-        let wanted = if text("type").is_empty() { "general".to_string() } else { text("type") };
+        let mut wanted = text("type");
+        if wanted.is_empty() {
+            let roles: Vec<(String, String)> = self.types.iter().map(|t| (t.name.clone(), t.description.clone())).collect();
+            let picked = match &self.decisions {
+                Some(decisions) => decisions.specialist(&text("prompt"), &roles).await,
+                None => None,
+            };
+            wanted = picked.unwrap_or_else(|| "general".to_string());
+        }
         let Some(kind) = self.types.iter().find(|t| t.name == wanted) else {
             let names: Vec<&str> = self.types.iter().map(|t| t.name.as_str()).collect();
             return (false, format!("unknown agent type '{wanted}': {}", names.join(", ")));
@@ -1093,6 +1134,7 @@ impl Agent {
         // A type limited to some tools has no browser.
         child.browser = self.browser.clone().filter(|_| kind.tools.is_none());
         child.memory = self.memory.clone();
+        child.decisions = self.decisions.clone();
         child.cognition = self.cognition.clone();
         child.squeezer = self.squeezer.clone();
         child
