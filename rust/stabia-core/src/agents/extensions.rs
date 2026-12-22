@@ -6,7 +6,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,9 +13,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::io::AsyncWriteExt;
 
-use crate::jobs::builtin_tools::shell_program;
 use crate::jobs::{RunResult, Tool};
 use crate::jobs::{ExecContext, ExecutedJob};
 use crate::mcp::{HttpTransport, McpClient, StdioTransport};
@@ -28,107 +25,7 @@ pub trait Host: Send + Sync {
     async fn ask(&self, question: &str, options: &[String]) -> Option<String>;
 }
 
-const HOOK_TIME: Duration = Duration::from_secs(30);
-/// The exit code with which a hook refuses a call.
-const REFUSE: i32 = 2;
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct Hook {
-    /// Regular expression on the tool's name; every tool when empty.
-    #[serde(default)]
-    pub matcher: String,
-    pub command: String,
-}
-
-/// `hooks.json` of the user's folder.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct Hooks {
-    #[serde(rename = "PreToolUse", default)]
-    pub before: Vec<Hook>,
-    #[serde(rename = "PostToolUse", default)]
-    pub after: Vec<Hook>,
-    #[serde(rename = "Stop", default)]
-    pub stop: Vec<Hook>,
-}
-
-/// The exit code and what was written to standard error.
-async fn run_hook(command: &str, folder: &Path, input: &Value) -> Result<(i32, String), String> {
-    let (shell, flags, _) = shell_program();
-    let mut child = tokio::process::Command::new(shell)
-        .args(flags)
-        .arg(command)
-        .current_dir(folder)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        // A hook that reads nothing closes the pipe: not an error.
-        let _ = stdin.write_all(input.to_string().as_bytes()).await;
-    }
-    let done = tokio::time::timeout(HOOK_TIME, child.wait_with_output())
-        .await
-        .map_err(|_| "timed out".to_string())?
-        .map_err(|e| e.to_string())?;
-    Ok((done.status.code().unwrap_or(-1), String::from_utf8_lossy(&done.stderr).trim().to_string()))
-}
-
-fn matches(hook: &Hook, tool: &str) -> bool {
-    hook.matcher.is_empty() || regex::Regex::new(&format!("^(?:{})$", hook.matcher)).is_ok_and(|r| r.is_match(tool))
-}
-
-impl Hooks {
-    pub fn load(home: &Path) -> Result<Self, String> {
-        match std::fs::read_to_string(home.join("hooks.json")) {
-            Ok(text) => serde_json::from_str(&text).map_err(|e| format!("hooks.json: {e}")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(format!("hooks.json: {e}")),
-        }
-    }
-
-    /// The hooks of another file, run after these.
-    pub fn extend(&mut self, more: Hooks) {
-        self.before.extend(more.before);
-        self.after.extend(more.after);
-        self.stop.extend(more.stop);
-    }
-
-    /// `Err` with the reason when a hook refuses the call.
-    pub(crate) async fn before(&self, folder: &Path, tool: &str, arguments: &Value) -> Result<(), String> {
-        let input = json!({"event": "PreToolUse", "tool": tool, "arguments": arguments});
-        for hook in self.before.iter().filter(|h| matches(h, tool)) {
-            match run_hook(&hook.command, folder, &input).await {
-                Ok((REFUSE, why)) => return Err(format!("refused by a hook: {why}")),
-                Ok((0, _)) => {}
-                Ok((code, why)) => tracing::warn!("hook exited with {code}: {why}"),
-                Err(e) => tracing::warn!("hook failed: {e}"),
-            }
-        }
-        Ok(())
-    }
-
-    /// What the hooks have to say about a finished call, for the model to read.
-    pub(crate) async fn after(&self, folder: &Path, tool: &str, ok: bool, output: &str) -> Option<String> {
-        let input = json!({"event": "PostToolUse", "tool": tool, "ok": ok, "output": output});
-        let mut said = Vec::new();
-        for hook in self.after.iter().filter(|h| matches(h, tool)) {
-            if let Ok((REFUSE, why)) = run_hook(&hook.command, folder, &input).await {
-                said.push(why);
-            }
-        }
-        (!said.is_empty()).then(|| said.join("\n"))
-    }
-
-    pub(crate) async fn stop(&self, folder: &Path) {
-        for hook in &self.stop {
-            if let Err(e) = run_hook(&hook.command, folder, &json!({"event": "Stop"})).await {
-                tracing::warn!("hook failed: {e}");
-            }
-        }
-    }
-}
+pub use super::hooks::{Hook, Hooks};
 
 #[derive(Debug, Clone)]
 pub struct Skill {
@@ -227,6 +124,8 @@ struct McpServer {
 
 /// `${NAME}` replaced by the environment variable.
 fn expand(text: &str) -> String {
+    let text = crate::helpers::substitute(text);
+    let text = text.as_str();
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find("${") {
@@ -243,7 +142,7 @@ fn client(settings: McpServer, token: Option<String>) -> Result<McpClient, Strin
         if settings.command.is_empty() {
             return Err("it has neither a command nor a url".into());
         }
-        let transport = StdioTransport::new(settings.command).with_environment(settings.env);
+        let transport = StdioTransport::new(settings.command).with_environment(settings.env.into_iter().map(|(k, v)| (k, expand(&v))).collect());
         return Ok(McpClient::new(Box::new(transport)));
     };
     let url = url::Url::parse(&address).map_err(|e| format!("bad url: {e}"))?;

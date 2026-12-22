@@ -162,3 +162,30 @@ mod tests {
         assert!(res.ends_with("````"));
     }
 }
+
+/// `{env:NAME}` and `{file:PATH}` (`~` is the home folder) replaced by what they name, so that a
+/// credential need not be written in a configuration file. What is missing becomes empty.
+pub fn substitute(text: &str) -> String {
+    if !text.contains("{env:") && !text.contains("{file:") {
+        return text.to_string();
+    }
+    let pattern = regex::Regex::new(r"\{(env|file):([^}]+)\}").expect("a fixed pattern");
+    pattern
+        .replace_all(text, |found: &regex::Captures| {
+            let name = found[2].trim();
+            let value = if &found[1] == "env" {
+                std::env::var(name).ok()
+            } else {
+                let path = match name.strip_prefix("~/").or_else(|| name.strip_prefix("~\\")) {
+                    Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
+                    None => name.into(),
+                };
+                std::fs::read_to_string(path).ok().map(|t| t.trim().to_string())
+            };
+            value.unwrap_or_else(|| {
+                tracing::warn!("{} names nothing: left empty", &found[0]);
+                String::new()
+            })
+        })
+        .into_owned()
+}

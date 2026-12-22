@@ -6,6 +6,7 @@ pub mod dev;
 pub mod lsp;
 pub mod native;
 pub mod ops;
+pub mod preview;
 pub mod sandbox;
 pub mod schema;
 pub mod web;

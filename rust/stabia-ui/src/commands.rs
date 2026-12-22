@@ -36,6 +36,12 @@ pub const MENU: &[(&str, &str)] = &[
     ("/localmodels", "model market: download and use GGUF"),
     ("/cognition", "layered memory"),
     ("/colleagues", "workers kept across sessions"),
+    ("/git", "run git here"),
+    ("/ops", "guided operations: servers, containers, builds"),
+    ("/failover", "providers tried when one fails"),
+    ("/errors", "the models' last errors"),
+    ("/unload", "free the local model's memory"),
+    ("/decisionmodels", "download the decision models"),
     ("/peers", "other open sessions"),
     ("/roles", "a model for each role of a team"),
     ("/remote", "control from another program"),
@@ -129,7 +135,9 @@ Commands
   /dock [name|off]          open a dock
   /privacy [on|off|add NAME REGEX|allow VALUE|reload]
   /squeeze [on|off|code off|comments|skeleton|terse|reload]
-  /export [FILE]            the conversation as markdown
+  /export [FILE | last [N]] the conversation as markdown, or its last turns
+  /plan [TASK] · /build     plan mode (nothing is changed), then carry it out
+  /ultraplan TASK           a longer plan, worked out before touching anything
   /mouse on | off           off to select text freely
   /skills [market|install|remove|repos]
   /mcp [add|remove|reload] · /hooks [edit]
@@ -138,6 +146,7 @@ Commands
   /decision [download|on|off|test]  local models that advise on risk and routing
   /cognition [recall|remember]    layered memory: episodes, facts, procedures
   /colleagues [keep|bring|ask]    workers that learn across sessions
+  /colleagues distill NAME [from round N] [on MODEL]
   /peers [send NAME TEXT]         the other open sessions
   /roles [ROLE PROVIDER MODEL]    a different model for planner, builder, review…
   /remote [on|off]          accept `stabia send` from this machine
@@ -168,6 +177,10 @@ Commands
   /commands                 your commands (NAME.md) and the built-in requests:
                             /init /review /security-review /commit-push-pr /goal …
   /update                   install the latest version
+  /git [ARGS]               git here; without arguments, the status
+  /ops [list|run]           servers, containers, builds, databases, cloud: guided
+  /failover [set a,b|off]   providers tried when the one in use fails
+  /errors [clear] · /unload · /decisionmodels [download NAME]
   /wasp                     see the entrance again
   /quit
 Keys
@@ -256,6 +269,7 @@ pub(crate) fn run(app: &mut App, line: &str) {
             app.info("Build mode: writes inside this folder go ahead without asking.");
         }
         "/ultraplan" => ultraplan(app, line[command.len()..].trim()),
+        "/decisionmodels" => run(app, &format!("/decision{}", &line[command.len()..])),
         "/fork" => run(app, &format!("/branch{}", &line[command.len()..])),
         "/plugin" => run(app, &format!("/plugins{}", &line[command.len()..])),
         "/caveman" => run(app, &format!("/squeeze{}", &line[command.len()..])),
@@ -359,6 +373,7 @@ pub(crate) fn run(app: &mut App, line: &str) {
         _ if crate::roles::run(app, &command, &rest) => {}
         _ if market::run(app, &command, &rest) => {}
         _ if orchestra::run(app, &command, &rest, line[command.len()..].trim()) => {}
+        _ if crate::devops::run(app, &command, &rest, line[command.len()..].trim()) => {}
         _ if admin::run(app, &command, &rest, line[command.len()..].trim()) => {}
         _ if extra::prompt_command(app, &command, line[command.len()..].trim()) => {}
         _ => app.error(format!("Unknown command {command}: /help lists them.")),

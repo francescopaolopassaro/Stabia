@@ -191,6 +191,18 @@ pub(crate) struct Input {
     pastes: Vec<(String, String)>,
 }
 
+/// A row of the menu above the input.
+#[derive(Clone, Debug)]
+pub(crate) struct Completion {
+    /// Where in the line it goes.
+    from: usize,
+    text: String,
+    pub shown: String,
+    /// A folder: the menu stays open.
+    goes_on: bool,
+    command: bool,
+}
+
 /// From this size a paste is shown by its name.
 const PASTE_LINES: usize = 8;
 const PASTE_CHARS: usize = 800;
@@ -343,6 +355,8 @@ pub(crate) struct Chat {
     pub color: Option<usize>,
     /// Where usage is recorded, and for which folder; nowhere in tests.
     ledger: Option<(PathBuf, String)>,
+    /// The last failures of the models, for `/errors`.
+    pub model_errors: Vec<String>,
 }
 
 /// The argument that says what a tool call is about.
@@ -379,7 +393,7 @@ fn title(name: &str, arguments: &serde_json::Value) -> String {
 
 /// What an edit is about to change, read from the call itself.
 fn diff(name: &str, arguments: &serde_json::Value) -> Vec<String> {
-    let lines = |mark: char, text: &str| text.lines().map(|l| format!("{mark}{l}")).collect::<Vec<_>>();
+    let lines = |mark: char, text: &str| text.lines().map(|l| format!("{mark} {l}")).collect::<Vec<_>>();
     match name {
         "file_write" => lines('+', arguments["content"].as_str().unwrap_or_default()),
         "file_replace" => arguments["replacements"]
@@ -456,9 +470,9 @@ impl Chat {
             },
             // Kept by the app, which holds the errands.
             AgentEvent::Errand { .. } => {}
-            AgentEvent::ToolStarted { id, name, arguments } => {
+            AgentEvent::ToolStarted { id, name, arguments, diff: changes } => {
                 self.stats.started(&name);
-                let (title, diff) = (title(&name, &arguments), diff(&name, &arguments));
+                let (title, diff) = (title(&name, &arguments), if changes.is_empty() { diff(&name, &arguments) } else { changes });
                 self.push(Entry::Tool { id, name, title, ok: None, output: String::new(), diff });
             }
             AgentEvent::ToolFinished { id, name, ok, output } => {
@@ -561,6 +575,10 @@ pub(crate) struct App {
     pub dock_shown: bool,
     /// The command highlighted in the menu.
     pub menu: usize,
+    /// The paths last listed for an `@`, by what was typed: the tree is not walked at each frame.
+    found_paths: std::cell::RefCell<Option<(PathBuf, String, Vec<String>)>>,
+    /// The input for which the paths were dismissed with Esc.
+    no_paths: Option<String>,
     quit_armed: Option<Instant>,
 }
 
@@ -615,6 +633,12 @@ pub(crate) fn window_for(provider: &str, router: &FreeRouter) -> u64 {
     }
 }
 
+/// The saved providers, for the hooks that name one as their model.
+pub(crate) fn hook_models(router: &Arc<FreeRouter>, saved: &Settings) -> stabia_core::agents::ModelByName {
+    let (router, saved) = (Arc::clone(router), saved.clone());
+    Arc::new(move |name| provider_at(name, None, None, None, &router, &saved).ok())
+}
+
 pub(crate) fn provider_for(
     id: &str,
     model: Option<&str>,
@@ -637,14 +661,20 @@ pub(crate) fn provider_at(
 ) -> Result<Arc<dyn LlmProvider>, String> {
     let effort = overrides::get().effort.as_deref();
     let provider = provider_exact(id, model, base_url, effort.or(level), router, saved)?;
-    // `--fallback-model`: tried when the first one fails before answering.
+    // `--fallback-model`, then `/failover`: tried when the one before fails before answering.
     let set = overrides::get();
     let second = set.fallback_provider.as_deref().unwrap_or(id);
-    if (set.fallback_provider.is_none() && set.fallback_model.is_none()) || (second == id && set.fallback_model.as_deref() == model) {
+    let mut others = Vec::new();
+    if (set.fallback_provider.is_some() || set.fallback_model.is_some()) && !(second == id && set.fallback_model.as_deref() == model) {
+        others.push(provider_exact(second, set.fallback_model.as_deref(), None, effort.or(level), router, saved)?);
+    }
+    // One that cannot be built is left out rather than stopping the one that can.
+    others.extend(saved.failover.iter().filter(|n| *n != id).filter_map(|n| provider_exact(n, None, None, None, router, saved).ok()));
+    if others.is_empty() {
         return Ok(provider);
     }
-    let fallback = provider_exact(second, set.fallback_model.as_deref(), None, effort.or(level), router, saved)?;
-    Ok(Arc::new(FailoverRouter::new(vec![Box::new(roles::Held(provider)), Box::new(roles::Held(fallback))])))
+    let chain = std::iter::once(provider).chain(others).map(|p| Box::new(roles::Held(p)) as Box<dyn LlmProvider>);
+    Ok(Arc::new(FailoverRouter::new(chain.collect())))
 }
 
 fn provider_exact(
@@ -691,14 +721,10 @@ pub(crate) fn system_prompt(root: &std::path::Path, trusted: bool) -> String {
     if !index.is_empty() {
         prompt.push_str(&format!("\n\n# Notes from earlier sessions (read one with the memory tool)\n{index}"));
     }
-    // A project's own instructions, only from a folder the user trusts.
-    if trusted {
-        for name in ["STABIA.md", "AGENTS.md", "CLAUDE.md"] {
-            if let Ok(text) = std::fs::read_to_string(root.join(name)) {
-                let text: String = text.chars().take(20_000).collect();
-                prompt.push_str(&format!("\n\n# Instructions of this project ({name})\n{text}"));
-            }
-        }
+    // The user's own instructions, then the project's from a folder the user trusts.
+    let home = dirs::home_dir().unwrap_or_default();
+    for (file, text) in stabia_core::agents::instructions::find(root, &home, trusted) {
+        prompt.push_str(&format!("\n\n# Instructions ({}); where they disagree with anything above, follow them\n{text}", file.display()));
     }
     prompt
 }
@@ -772,6 +798,7 @@ impl App {
         .with_probe(model_config(provider_id, Some(&model), None, &self.settings).ok())
         .with_host(Arc::new(Asker(id, self.tx.clone())))
         .with_hooks(hooks.unwrap_or_default())
+        .with_hook_models(hook_models(&self.router, &self.settings))
         .with_squeezer(Arc::clone(&self.squeezer))
         .with_inbox(Arc::clone(&inbox))
         .with_jobs(jobs.clone())
@@ -815,6 +842,7 @@ impl App {
             cron: cron.clone(),
             label: String::new(),
             color: None,
+            model_errors: Vec::new(),
             ledger: (!cfg!(test)).then(|| (home.join("usage.jsonl"), self.root.display().to_string())),
         }
     }
@@ -1123,6 +1151,7 @@ impl App {
         let Some(store) = &self.sessions else {
             return self.error("Sessions are not available.");
         };
+        let mine = store.claim(session);
         match store.load(session) {
             Ok((title, messages)) => {
                 let Some(agent) = self.agent.as_mut() else {
@@ -1132,11 +1161,15 @@ impl App {
                 let entries = entries_of(agent.messages());
                 self.entries = entries;
                 self.title = title;
-                self.session = Some(session.to_string());
+                self.session = mine.then(|| session.to_string());
                 if !cfg!(test) {
                     self.color = crate::parity::marked(&settings::home(), session);
                 }
-                self.info("Conversation resumed.");
+                self.info(if mine {
+                    "Conversation resumed."
+                } else {
+                    "It is open in another Stabia: this is a copy, saved apart."
+                });
             }
             Err(e) => self.error(format!("could not resume: {e}")),
         }
@@ -1208,14 +1241,19 @@ impl App {
                 // What came too late for the turn is sent after it, or given back.
                 let left = std::mem::take(&mut *chat.inbox.lock().unwrap_or_else(|e| e.into_inner()));
                 let ok = result.is_ok();
+                let mut failed = None;
                 match result {
                     Ok(_) => {}
                     Err(ProviderError::Cancelled) => chat.push(Entry::Notice("stopped".into())),
                     Err(e) => {
                         chat.stats.log(&e.to_string());
+                        failed = Some(format!("{} {} · {e}", chrono::Local::now().format("%H:%M:%S"), chat.provider_name));
                         chat.push(Entry::Error(e.to_string()));
                     }
                 }
+                self.model_errors.extend(failed);
+                let extra = self.model_errors.len().saturating_sub(20);
+                self.model_errors.drain(..extra);
                 // What a background agent asks stays; what the ended turn asked has nobody waiting.
                 self.asks.retain(|a| a.chat != id || !a.reply.is_closed());
                 self.questions.retain(|q| q.chat != id || !q.reply.is_closed());
@@ -1485,13 +1523,43 @@ impl App {
         }
     }
 
-    /// The commands matching what is being typed; empty when there is no menu.
-    pub fn matches(&self) -> Vec<(&'static str, &'static str)> {
+    /// The commands, or the paths after an `@`, matching what is being typed; empty when there is
+    /// no menu.
+    pub fn matches(&self) -> Vec<Completion> {
         let typed = self.input.text.as_str();
-        if self.mode != Mode::Chat || !typed.starts_with('/') || typed.contains(char::is_whitespace) || self.input.recalled() {
+        if self.mode != Mode::Chat || self.input.recalled() {
             return Vec::new();
         }
-        commands::MENU.iter().copied().filter(|(name, _)| name.starts_with(typed)).collect()
+        if typed.starts_with('/') && !typed.contains(char::is_whitespace) {
+            return commands::MENU
+                .iter()
+                .filter(|(name, _)| name.starts_with(typed))
+                .map(|(name, what)| Completion { from: 0, text: name.to_string(), shown: format!("{name:<14} {what}"), goes_on: false, command: true })
+                .collect();
+        }
+        let Some((from, wanted)) = crate::paths::token(typed, self.input.cursor) else { return Vec::new() };
+        if self.no_paths.as_deref() == Some(typed) {
+            return Vec::new();
+        }
+        let mut cache = self.found_paths.borrow_mut();
+        if !cache.as_ref().is_some_and(|c| c.0 == self.root && c.1 == wanted) {
+            *cache = Some((self.root.clone(), wanted.to_string(), crate::paths::find(&self.root, wanted)));
+        }
+        let paths = cache.as_ref().map(|c| c.2.as_slice()).unwrap_or_default();
+        // Already written whole: Enter sends.
+        if paths.iter().any(|p| p == wanted && !p.ends_with('/')) {
+            return Vec::new();
+        }
+        paths
+            .iter()
+            .map(|path| {
+                let text = if path.contains(' ') { format!("@\"{path}\"") } else { format!("@{path}") };
+                // A folder stays open, to choose inside it.
+                let goes_on = path.ends_with('/');
+                let text = if goes_on { text.trim_end_matches('"').to_string() } else { text };
+                Completion { from, text, shown: path.clone(), goes_on, command: false }
+            })
+            .collect()
     }
 
     /// Stops the turn of the tab in front.
@@ -1627,10 +1695,15 @@ impl App {
         let menu = self.matches();
         if !menu.is_empty() {
             let at = self.menu.min(menu.len() - 1);
+            let chosen = menu[at].clone();
             let complete = |input: &mut Input| {
-                input.text.clear();
-                input.cursor = 0;
-                input.insert(menu[at].0);
+                let end = if chosen.command { input.text.len() } else { input.cursor };
+                input.text.replace_range(chosen.from..end, "");
+                input.cursor = chosen.from;
+                input.insert(&chosen.text);
+                if !chosen.command && !chosen.goes_on {
+                    input.insert(" ");
+                }
             };
             match key.code {
                 KeyCode::Up => {
@@ -1643,10 +1716,23 @@ impl App {
                 }
                 KeyCode::Tab => {
                     complete(&mut self.input);
-                    self.input.insert(" ");
+                    if chosen.command {
+                        self.input.insert(" ");
+                    }
+                    self.menu = 0;
                     return;
                 }
-                KeyCode::Enter => complete(&mut self.input),
+                // A command is run at once; a path is only written.
+                KeyCode::Enter if chosen.command => complete(&mut self.input),
+                KeyCode::Enter if !key.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) => {
+                    complete(&mut self.input);
+                    self.menu = 0;
+                    return;
+                }
+                KeyCode::Esc if !chosen.command => {
+                    self.no_paths = Some(self.input.text.clone());
+                    return;
+                }
                 _ => {}
             }
         }
@@ -1788,6 +1874,8 @@ impl App {
             dock_tab: Tab::Agent,
             dock_shown: false,
             menu: 0,
+            found_paths: Default::default(),
+            no_paths: None,
             quit_armed: None,
         };
         let first = app.chat(&chosen, provider);
@@ -1932,6 +2020,10 @@ pub async fn run(options: Options) -> anyhow::Result<()> {
     app.remote = None;
     app.peers = None;
     for chat in &app.chats {
+        if let Some(agent) = &chat.agent {
+            // A hook that hangs does not keep the window from closing for long.
+            let _ = tokio::time::timeout(Duration::from_secs(5), agent.end_session("prompt_input_exit")).await;
+        }
         chat.browser.close().await;
     }
     for chat in &app.chats {
@@ -2203,7 +2295,7 @@ mod tests {
     async fn edits_show_what_changes() {
         let (mut app, _rx) = app();
         let arguments = serde_json::json!({"file": "a.rs", "replacements": [{"find": "old line", "replacement": "new line"}]});
-        app.message(Msg::Agent(app.id, AgentEvent::ToolStarted { id: "1".into(), name: "file_replace".into(), arguments }));
+        app.message(Msg::Agent(app.id, AgentEvent::ToolStarted { id: "1".into(), name: "file_replace".into(), arguments, diff: Vec::new() }));
         app.message(Msg::Agent(app.id, AgentEvent::Text("# Title\n- **bold** and `code`".into())));
         let shown = screen(&mut app, 100, 30);
         for expected in ["Update(a.rs)", "- old line", "+ new line", "Title", "• bold and code"] {

@@ -110,29 +110,32 @@ fn skills(app: &mut App, rest: &[&str]) {
     }
 }
 
-/// `mcp.json` as it is, so that what Stabia does not know about is kept.
 fn mcp(app: &mut App, rest: &[&str]) {
     if crate::parity::mcp(app, rest) {
         return;
     }
-    let file = settings::home().join("mcp.json");
+    match mcp_words(&settings::home(), rest) {
+        Ok(said) => app.info(said),
+        Err(e) => app.error(e),
+    }
+}
+
+/// The list, `add`, `remove` and `edit`. `mcp.json` is rewritten as it is, so that what Stabia
+/// does not know about is kept.
+pub(crate) fn mcp_words(home: &std::path::Path, rest: &[&str]) -> Result<String, String> {
+    let file = home.join("mcp.json");
     let mut config: Value = match std::fs::read_to_string(&file) {
-        Ok(text) => match serde_json::from_str(&text) {
-            Ok(config) => config,
-            Err(e) => return app.error(format!("mcp.json: {e}")),
-        },
+        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("mcp.json: {e}"))?,
         Err(_) => json!({"servers": {}}),
     };
     if !config["servers"].is_object() {
         config["servers"] = json!({});
     }
-    let save = |app: &mut App, config: &Value, said: String| {
-        let written = std::fs::create_dir_all(settings::home())
-            .and_then(|()| std::fs::write(&file, serde_json::to_string_pretty(config).unwrap_or_default()));
-        match written {
-            Ok(()) => app.info(said),
-            Err(e) => app.error(format!("mcp.json: {e}")),
-        }
+    let save = |config: &Value, said: String| {
+        std::fs::create_dir_all(home)
+            .and_then(|()| std::fs::write(&file, serde_json::to_string_pretty(config).unwrap_or_default()))
+            .map(|()| said)
+            .map_err(|e| format!("mcp.json: {e}"))
     };
     match rest {
         [] => {
@@ -142,7 +145,7 @@ fn mcp(app: &mut App, rest: &[&str]) {
                 .flatten()
                 .map(|(name, server)| {
                     if let Some(url) = server["url"].as_str() {
-                        let signed = if stabia_core::mcp::oauth::signed_in(&settings::home(), name) { " · signed in" } else { "" };
+                        let signed = if stabia_core::mcp::oauth::signed_in(home, name) { " · signed in" } else { "" };
                         return format!("  {name}: {url}{signed}");
                     }
                     let command: Vec<&str> = server["command"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -151,24 +154,24 @@ fn mcp(app: &mut App, rest: &[&str]) {
                 })
                 .collect();
             let list = if lines.is_empty() { "No MCP server.".to_string() } else { lines.join("\n") };
-            app.info(format!("{list}\n/mcp NAME · add NAME COMMAND|URL · remove NAME · login NAME · reload (in {})", file.display()));
+            Ok(format!("{list}\n/mcp NAME · add NAME COMMAND|URL · remove NAME · login NAME · reload (in {})", file.display()))
         }
         ["add", name, url] if url.starts_with("http://") || url.starts_with("https://") => {
             config["servers"][*name] = json!({"url": url});
-            save(app, &config, format!("MCP server '{name}' added over HTTP; add headers in mcp.json if it needs a token."));
+            save(&config, format!("MCP server '{name}' added over HTTP; add headers in mcp.json if it needs a token."))
         }
         ["add", name, command @ ..] if !command.is_empty() => {
             config["servers"][*name] = json!({"command": command});
-            save(app, &config, format!("MCP server '{name}' added: new tabs start it."));
+            save(&config, format!("MCP server '{name}' added: new tabs start it."))
         }
         ["remove", name] => {
             if config["servers"].as_object_mut().and_then(|s| s.remove(*name)).is_none() {
-                return app.error(format!("No MCP server '{name}'."));
+                return Err(format!("No MCP server '{name}'."));
             }
-            save(app, &config, format!("MCP server '{name}' removed."));
+            save(&config, format!("MCP server '{name}' removed."))
         }
-        ["edit"] => app.info(format!("Edit {}", file.display())),
-        _ => app.error("/mcp [NAME | add NAME COMMAND [ARGS] | add NAME URL | remove NAME | login NAME | logout NAME | reload | edit]"),
+        ["edit"] => Ok(format!("Edit {}", file.display())),
+        _ => Err("mcp [list | NAME | add NAME COMMAND [ARGS] | add NAME URL | remove NAME | login NAME | logout NAME | reload | edit]".into()),
     }
 }
 

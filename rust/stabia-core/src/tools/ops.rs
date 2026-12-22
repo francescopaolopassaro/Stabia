@@ -189,7 +189,7 @@ pub fn command(op: &Operation, values: &HashMap<String, String>) -> Result<(Stri
 pub async fn run_program(program: &str, args: &[String], root: &Path) -> Result<String, String> {
     let mut command = tokio::process::Command::new(program);
     command.args(args).current_dir(root).stdin(Stdio::null()).kill_on_drop(true);
-    command.env("GIT_PAGER", "cat").env("GH_PAGER", "cat").env("GH_PROMPT_DISABLED", "1").env("GIT_TERMINAL_PROMPT", "0");
+    command.env("GIT_PAGER", "cat").env("GH_PAGER", "cat").env("GH_PROMPT_DISABLED", "1").env("GIT_TERMINAL_PROMPT", "0").env("GIT_EDITOR", "true");
     let output = tokio::time::timeout(TIMEOUT, command.output())
         .await
         .map_err(|_| format!("stopped after {} s", TIMEOUT.as_secs()))?
@@ -221,7 +221,8 @@ pub async fn call(args: &Value, root: &Path) -> Result<String, String> {
         let all = all();
         if category.is_empty() && query.is_empty() {
             let mut categories: Vec<&str> = all.iter().map(|o| o.category).collect();
-            categories.dedup();
+            let mut seen = std::collections::HashSet::new();
+            categories.retain(|c| seen.insert(*c));
             return Ok(format!("categories: {}. List one with category, or search with query.", categories.join(", ")));
         }
         let found: Vec<String> = all

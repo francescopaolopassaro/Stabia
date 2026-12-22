@@ -35,3 +35,4 @@ arboard.workspace = true
 png = "0.17"
 chrono.workspace = true
 tracing.workspace = true
+tracing-subscriber = "0.3"

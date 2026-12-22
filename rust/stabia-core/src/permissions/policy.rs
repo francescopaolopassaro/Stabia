@@ -30,6 +30,8 @@ pub struct PermissionRequest {
     pub unattended: bool,
     pub custom_env: bool,
     pub run_folder: Option<PathBuf>,
+    /// For a write: the lines it changes, as `tools::preview` draws them.
+    pub preview: Vec<String>,
 }
 
 impl PermissionRequest {
@@ -43,6 +45,7 @@ impl PermissionRequest {
             unattended: false,
             custom_env: false,
             run_folder: None,
+            preview: Vec::new(),
         }
     }
 
@@ -117,6 +120,17 @@ impl PermissionPolicy {
             .map(|f| real_path(Path::new("."), &f))
             .collect();
         self
+    }
+
+    /// The same rules and mode for a folder of this project, which becomes the boundary; trusted
+    /// when the project is.
+    pub fn inside(&self, folder: &Path) -> Self {
+        let mut policy = Self::new(folder, Arc::clone(&self.rules), EditMode::default());
+        policy.edits = Arc::clone(&self.edits);
+        policy.trust_override = self.trust() == TrustState::Trusted;
+        policy.posix_shell = self.posix_shell;
+        policy.read_folders = self.read_folders.clone();
+        policy
     }
 
     /// The same policy, also reading the trusted folders among `folders` without asking.

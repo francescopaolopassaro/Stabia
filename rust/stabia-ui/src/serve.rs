@@ -90,7 +90,7 @@ impl AgentSink for Events {
         say(match event {
             AgentEvent::Text(text) => json!({"type": "text", "text": text}),
             AgentEvent::Thinking(text) => json!({"type": "thinking", "text": text}),
-            AgentEvent::ToolStarted { id, name, arguments } => {
+            AgentEvent::ToolStarted { id, name, arguments, .. } => {
                 json!({"type": "tool", "call": id, "name": name, "arguments": arguments})
             }
             AgentEvent::ToolFinished { id, name, ok, output } => {

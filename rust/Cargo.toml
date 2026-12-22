@@ -66,6 +66,7 @@ flate2 = "1"
 
 # --- Clipboard (cross-platform) ---
 arboard = "3"
+similar = "2"
 
 # --- Config / directories ---
 dirs = "6"

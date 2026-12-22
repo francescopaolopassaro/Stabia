@@ -87,7 +87,13 @@ pub(crate) fn prompt_command(app: &mut App, command: &str, arguments: &str) -> b
     } else if let Some((_, _, prompt)) = PROMPTS.iter().find(|p| p.0 == command) {
         Some(with_arguments(prompt, arguments))
     } else {
-        custom_commands(&folders(app)).into_iter().find(|c| c.name == command).map(|c| c.prompt(arguments))
+        let found = custom_commands(&folders(app)).into_iter().find(|c| c.name == command);
+        if found.is_some() {
+            let name = command.trim_start_matches('/');
+            let fields = serde_json::json!({"command_name": name, "command_args": arguments, "expansion_type": "slash_command"});
+            crate::parity::fire(app, "UserPromptExpansion", Some(name), fields);
+        }
+        found.map(|c| c.prompt(arguments))
     };
     let Some(prompt) = prompt else {
         return false;

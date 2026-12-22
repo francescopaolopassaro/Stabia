@@ -5,6 +5,7 @@
 //! narrowed sub-agent policies and read-also folders.
 
 pub mod command;
+pub mod deny;
 pub mod paths;
 mod policy;
 mod store;

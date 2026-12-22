@@ -3,6 +3,8 @@
 //! The model lives on its own thread: it is loaded at the first request and kept, so that the
 //! engine can reuse the context between turns. Requests are served one at a time.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc as std_mpsc, Mutex};
 
@@ -101,6 +103,13 @@ fn engine_error(e: desireeia::Error) -> ProviderError {
     }
 }
 
+static UNLOADS: AtomicU64 = AtomicU64::new(0);
+
+/// Frees the local models in memory; the next request loads them again.
+pub fn unload() {
+    UNLOADS.fetch_add(1, Ordering::Relaxed);
+}
+
 /// The engine's last log lines: its errors only say "see the log".
 static LOG: Mutex<std::collections::VecDeque<String>> = Mutex::new(std::collections::VecDeque::new());
 
@@ -132,7 +141,18 @@ fn explained(e: desireeia::Error) -> ProviderError {
 
 fn serve(path: &Path, max_tokens: Option<usize>, jobs: std_mpsc::Receiver<Job>) {
     let mut loaded: Option<(LocalModel, usize)> = None;
-    for job in jobs {
+    let mut seen = UNLOADS.load(Ordering::Relaxed);
+    loop {
+        let next = jobs.recv_timeout(Duration::from_millis(500));
+        let asked = UNLOADS.load(Ordering::Relaxed);
+        if asked != seen {
+            (seen, loaded) = (asked, None);
+        }
+        let job = match next {
+            Ok(job) => job,
+            Err(std_mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         if job.cancel.is_cancelled() {
             let _ = job.ready.send(Err(ProviderError::Cancelled));
             continue;

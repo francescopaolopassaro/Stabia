@@ -26,6 +26,9 @@ pub struct Provider {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
+    /// Providers tried in order when the one in use fails (`/failover`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failover: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -65,9 +68,15 @@ impl Provider {
             id: name.into(),
             name: name.into(),
             kind: self.kind,
-            base_url: self.base_url.clone(),
-            model: self.model.clone(),
-            api_key: self.api_key.as_deref().map(secrets::open).transpose()?,
+            base_url: stabia_core::helpers::substitute(&self.base_url),
+            model: stabia_core::helpers::substitute(&self.model),
+            // `{env:NAME}` or `{file:PATH}` written by hand stands for the key; anything else is sealed.
+            api_key: match self.api_key.as_deref() {
+                Some(written) if written.starts_with("{env:") || written.starts_with("{file:") => {
+                    Some(stabia_core::helpers::substitute(written))
+                }
+                sealed => sealed.map(secrets::open).transpose()?,
+            },
             cache_control: self.kind == ProviderKind::Anthropic,
             ..Default::default()
         })

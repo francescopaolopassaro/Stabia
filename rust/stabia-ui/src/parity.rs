@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use stabia_core::agents::extensions::{inspect_mcp, Hooks};
+use stabia_core::agents::hooks::EVENTS;
 use stabia_core::mcp::oauth;
 use sysinfo::{ProcessesToUpdate, System};
 
@@ -19,8 +20,18 @@ fn approvals(home: &Path) -> PathBuf {
     home.join("hook-approvals.json")
 }
 
-fn project_file(root: &Path) -> PathBuf {
-    root.join(".stabia").join("hooks.json")
+/// The project's hooks, and those kept out of the repository.
+const PROJECT_FILES: [&str; 2] = ["hooks.json", "hooks.local.json"];
+
+/// What the project's files say now, as one text: what is shown for approval and fingerprinted.
+fn project_text(root: &Path) -> Option<String> {
+    let found: Vec<String> = PROJECT_FILES
+        .iter()
+        .filter_map(|name| std::fs::read_to_string(root.join(".stabia").join(name)).ok().map(|t| (name, t)))
+        // One file alone reads as before, so what was approved stays approved.
+        .map(|(name, text)| if *name == "hooks.json" { text } else { format!("\n# {name}\n{text}") })
+        .collect();
+    (!found.is_empty()).then(|| found.concat())
 }
 
 fn fingerprint(text: &str) -> String {
@@ -38,22 +49,22 @@ pub(crate) fn hooks_for(home: &Path, root: &Path, trusted: bool) -> (Result<Hook
         Ok(hooks) => hooks,
         Err(e) => return (Err(e), false),
     };
-    let Ok(text) = std::fs::read_to_string(project_file(root)) else {
+    let Some(text) = project_text(root) else {
         return (Ok(hooks), false);
     };
     if !trusted || approved(home).get(&root.display().to_string()) != Some(&fingerprint(&text)) {
         return (Ok(hooks), true);
     }
-    match Hooks::load(&root.join(".stabia")) {
-        Ok(more) => {
-            hooks.extend(more);
-            (Ok(hooks), false)
+    let folder = root.join(".stabia");
+    for name in PROJECT_FILES {
+        match Hooks::load_file(&folder, name) {
+            Ok(more) => hooks.extend(more.of_the_project()),
+            Err(e) => return (Err(e), false),
         }
-        Err(e) => (Err(e), false),
     }
+    (Ok(hooks), false)
 }
 
-const EVENTS: [&str; 3] = ["PreToolUse", "PostToolUse", "Stop"];
 
 fn user_hooks(home: &Path) -> Result<Value, String> {
     match std::fs::read_to_string(home.join("hooks.json")) {
@@ -69,8 +80,8 @@ fn write_hooks(home: &Path, all: &Value) -> Result<(), String> {
 }
 
 /// Adds a hook of the user's; `matcher` is empty for every tool.
-fn add_hook(home: &Path, event: &str, matcher: &str, command: &str) -> Result<(), String> {
-    let event = EVENTS.iter().find(|e| e.eq_ignore_ascii_case(event)).ok_or("the event is PreToolUse, PostToolUse or Stop")?;
+pub(crate) fn add_hook(home: &Path, event: &str, matcher: &str, command: &str) -> Result<(), String> {
+    let event = EVENTS.iter().find(|e| e.eq_ignore_ascii_case(event)).ok_or_else(|| format!("the events: {}", EVENTS.join(", ")))?;
     let mut all = user_hooks(home)?;
     let list = &mut all[*event];
     if !list.is_array() {
@@ -82,12 +93,22 @@ fn add_hook(home: &Path, event: &str, matcher: &str, command: &str) -> Result<()
     write_hooks(home, &all)
 }
 
-fn remove_hook(home: &Path, event: &str, number: usize) -> Result<(), String> {
-    let event = EVENTS.iter().find(|e| e.eq_ignore_ascii_case(event)).ok_or("the event is PreToolUse, PostToolUse or Stop")?;
+pub(crate) fn remove_hook(home: &Path, event: &str, number: usize) -> Result<(), String> {
+    let event = EVENTS.iter().find(|e| e.eq_ignore_ascii_case(event)).ok_or_else(|| format!("the events: {}", EVENTS.join(", ")))?;
     let mut all = user_hooks(home)?;
     let list = all[*event].as_array_mut().filter(|l| number >= 1 && number <= l.len()).ok_or("no such hook: /hooks numbers them")?;
     list.remove(number - 1);
     write_hooks(home, &all)
+}
+
+/// An event of the interface, for the hooks of the folder in front.
+pub(crate) fn fire(app: &App, event: &'static str, matched: Option<&str>, fields: Value) {
+    let trusted = app.policy.trust() == stabia_core::permissions::TrustState::Trusted;
+    if let Ok(hooks) = hooks_for(&settings::home(), &app.root, trusted).0 {
+        if !cfg!(test) {
+            hooks.notify(event, matched.map(str::to_string), fields, app.root.clone());
+        }
+    }
 }
 
 /// Gives the tab in front the hooks as the files are now.
@@ -122,21 +143,18 @@ pub(crate) fn hooks(app: &mut App, rest: &[&str]) {
             Ok(()) => apply_hooks(app),
             Err(e) => app.error(e),
         },
-        ["review"] => {
-            let file = project_file(&app.root);
-            match std::fs::read_to_string(&file) {
-                Ok(text) => app.info(format!(
-                    "{}:\n{text}\nThese are programs that will run on this machine. /hooks review approve to accept the file as it is.",
-                    file.display()
-                )),
-                Err(_) => apply_hooks(app),
-            }
-        }
+        ["review"] => match project_text(&app.root) {
+            Some(text) => app.info(format!(
+                "{}:\n{text}\nThese are programs that will run on this machine. /hooks review approve to accept the files as they are.",
+                app.root.join(".stabia").display()
+            )),
+            None => apply_hooks(app),
+        },
         ["review", "approve"] => {
             if app.policy.trust() != stabia_core::permissions::TrustState::Trusted {
                 return app.error("Trust the folder first (/trust).");
             }
-            let Ok(text) = std::fs::read_to_string(project_file(&app.root)) else {
+            let Some(text) = project_text(&app.root) else {
                 return app.error("This project has no .stabia/hooks.json.");
             };
             let mut all = approved(&home);
@@ -151,28 +169,36 @@ pub(crate) fn hooks(app: &mut App, rest: &[&str]) {
         }
         _ => {
             let trusted = app.policy.trust() == stabia_core::permissions::TrustState::Trusted;
-            let mut text = String::new();
-            match Hooks::load(&home) {
-                Ok(hooks) => {
-                    for (event, list) in EVENTS.iter().zip([&hooks.before, &hooks.after, &hooks.stop]) {
-                        for (at, hook) in list.iter().enumerate() {
-                            let matcher = if hook.matcher.is_empty() { "every tool" } else { &hook.matcher };
-                            text.push_str(&format!("  {event} {} · {matcher} · {}\n", at + 1, hook.command));
-                        }
-                    }
-                }
-                Err(e) => return app.error(e),
+            match hooks_text(&home, &app.root, trusted) {
+                Ok(text) => app.info(format!("{text}/hooks add EVENT TOOL|* COMMAND · remove EVENT N · review · edit")),
+                Err(e) => app.error(e),
             }
-            if text.is_empty() {
-                text = "No hook of yours.\n".into();
-            }
-            let waiting = hooks_for(&home, &app.root, trusted).1;
-            if project_file(&app.root).is_file() {
-                text.push_str(if waiting { "  The project has hooks that do not run yet: /hooks review\n" } else { "  The project's hooks are approved and run.\n" });
-            }
-            app.info(format!("{text}/hooks add EVENT TOOL|* COMMAND · remove EVENT N · review · edit"));
         }
     }
+}
+
+/// The user's hooks, numbered by event, and what stands with the project's.
+pub(crate) fn hooks_text(home: &Path, root: &Path, trusted: bool) -> Result<String, String> {
+    let hooks = Hooks::load(home)?;
+    let mut text = String::new();
+    let mut count: HashMap<&str, usize> = HashMap::new();
+    for hook in hooks.all() {
+        let at = count.entry(&hook.event).or_default();
+        *at += 1;
+        let matcher = if hook.matcher.is_empty() { "everything" } else { &hook.matcher };
+        text.push_str(&format!("  {} {at} · {matcher} · {}\n", hook.event, hook.what()));
+    }
+    for problem in &hooks.problems {
+        text.push_str(&format!("  ! {problem}\n"));
+    }
+    if text.is_empty() {
+        text = "No hook of yours.\n".into();
+    }
+    if project_text(root).is_some() {
+        let waiting = hooks_for(home, root, trusted).1;
+        text.push_str(if waiting { "  The project has hooks that do not run yet: /hooks review\n" } else { "  The project's hooks are approved and run.\n" });
+    }
+    Ok(text)
 }
 
 // ---- session marks -----------------------------------------------------------------------
@@ -353,21 +379,21 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         add_hook(&home, "pretooluse", "shell_execute", "echo mine").unwrap();
         let text = r#"{"Stop": [{"command": "echo theirs"}]}"#;
-        std::fs::write(project_file(&root), text).unwrap();
+        std::fs::write(root.join(".stabia/hooks.json"), text).unwrap();
         let (hooks, waiting) = hooks_for(&home, &root, true);
-        assert!(waiting && hooks.unwrap().stop.is_empty());
+        assert!(waiting && !hooks.unwrap().listens("Stop"));
 
         let all = HashMap::from([(root.display().to_string(), fingerprint(text))]);
         std::fs::write(approvals(&home), serde_json::to_string(&all).unwrap()).unwrap();
         let (hooks, waiting) = hooks_for(&home, &root, true);
         let hooks = hooks.unwrap();
-        assert!(!waiting && hooks.stop.len() == 1 && hooks.before.len() == 1);
+        assert!(!waiting && hooks.listens("Stop") && hooks.listens("PreToolUse"));
         // Not in a folder that is not trusted, and not after the file changed.
         assert!(hooks_for(&home, &root, false).1);
-        std::fs::write(project_file(&root), r#"{"Stop": [{"command": "echo changed"}]}"#).unwrap();
+        std::fs::write(root.join(".stabia/hooks.json"), r#"{"Stop": [{"command": "echo changed"}]}"#).unwrap();
         assert!(hooks_for(&home, &root, true).1);
         remove_hook(&home, "PreToolUse", 1).unwrap();
-        assert!(Hooks::load(&home).unwrap().before.is_empty());
+        assert!(!Hooks::load(&home).unwrap().listens("PreToolUse"));
         let _ = std::fs::remove_dir_all(base);
     }
 }

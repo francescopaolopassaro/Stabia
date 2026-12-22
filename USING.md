@@ -47,7 +47,48 @@ DesireeIA needs files ending in `.gguf`; not every architecture is supported (Qw
 ## Memory and colleagues
 
 `/cognition` shows the layered memory. `/colleagues keep WORKER` keeps a worker; `bring`, `ask`,
-`talk`, `rename`, `freeze`, `forget`, `distill`.
+`talk`, `rename`, `freeze`, `forget`, `distill NAME [from round N] [on MODEL]`.
+
+## Git, operations, failover
+
+`/git [ARGS]` runs git in the folder (status without arguments). `/ops` guides you through operations on
+git, GitHub, servers, containers, builds, databases and clouds; `/ops list WORDS`, `/ops run ID name=value
+[host=user@server]`. It asks before anything that changes. `/failover set a,b` names the saved providers
+tried when the one in use fails before answering. `/errors` lists the models' last errors, `/unload`
+frees the local model's memory, `/decisionmodels` is `/decision`.
+
+## Hooks
+
+`~/.stabia/hooks.json`, or a project's `.stabia/hooks.json` once approved with `/hooks review`:
+
+```json
+{"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "./check.sh"}]}],
+ "Stop": [{"hooks": [{"type": "prompt", "prompt": "Were the tests run? $ARGUMENTS"}]}]}
+```
+
+A hook gets the event as JSON on standard input; exit code 2 refuses, and what it wrote on standard error is
+said to the model. `/hooks` lists them, `stabia hooks add EVENT TOOL COMMAND` adds one from the shell.
+
+## Files, rules and instructions
+
+`@` followed by some letters lists the matching files: Tab or Enter writes the path, Esc closes the list.
+
+`STABIA.md` in `~/.stabia` applies everywhere. In a trusted project the first of `STABIA.md`, `KODINN.md`,
+`KODINNCLI.md`, `AGENTS.md`, `CLAUDE.md` found is read in every folder from the repository's root to here.
+
+`permissions.deny` in `.stabia/settings.json` (or `.claude/`, `.kodinn/`) forbids in every mode:
+`"Bash(git push:*)"`, `"Read(*.env)"`, `"Write(secrets/**)"`, `"WebFetch(domain:example.com)"`.
+
+`stabia logs` shows the log; `STABIA_LOG=debug` writes more to it.
+
+## Plans and previews
+
+`/plan [TASK]` changes nothing until you say so; `/build` carries the plan out; `/ultraplan TASK`
+works on a longer one. `/export last [N]` saves only the last turns, `/install-github-app` walks you
+through the GitHub app. `/fork`, `/plugin` and `/caveman` answer like `/branch`, `/plugins`, `/squeeze`.
+
+Before a file is written you see what changes: line numbers, removed lines in red, added in green,
+both in the permission question (`PageUp`/`PageDown` to read it all) and in the conversation.
 
 ## Roles
 

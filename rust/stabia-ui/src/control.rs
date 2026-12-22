@@ -71,7 +71,7 @@ impl Approver for Permissions {
         let answer = self
             .0
             .ask(json!({"subtype": "can_use_tool", "tool_name": format!("{:?}", request.kind),
-                "input": {"subject": request.subject, "display": request.display}}))
+                "input": {"subject": request.subject, "display": request.display, "diff": request.preview}}))
             .await;
         // Once: rules stay the user's own.
         match answer["behavior"].as_str() {

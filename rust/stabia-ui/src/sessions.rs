@@ -11,7 +11,8 @@ pub(crate) struct Saved {
     pub when: String,
 }
 
-pub(crate) struct Store(SessionManager);
+/// The saved conversations, and the ones this process holds open.
+pub(crate) struct Store(SessionManager, std::path::PathBuf, std::cell::RefCell<std::collections::HashMap<String, std::fs::File>>);
 
 /// The stored title carries the folder on its first line.
 fn folder_of(root: &Path) -> String {
@@ -20,7 +21,7 @@ fn folder_of(root: &Path) -> String {
 
 impl Store {
     pub fn open(home: &Path) -> Result<Self, String> {
-        SessionManager::new(home).map(Self).map_err(|e| e.to_string())
+        SessionManager::new(home).map(|manager| Self(manager, home.join("locks"), Default::default())).map_err(|e| e.to_string())
     }
 
     /// Writes the whole conversation; returns its id, or `None` when there is nothing to keep.
@@ -42,7 +43,30 @@ impl Store {
         for message in spoken {
             self.0.add_message(&session.id, message).map_err(text)?;
         }
+        self.claim(&session.id);
         Ok(Some(session.id))
+    }
+
+    /// Takes the conversation for this process; false when another one has it open. The system
+    /// lets it go when the process ends, however it ends.
+    pub fn claim(&self, id: &str) -> bool {
+        let mut held = self.2.borrow_mut();
+        if held.contains_key(id) || std::fs::create_dir_all(&self.1).is_err() {
+            return true;
+        }
+        let name: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+        match std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(self.1.join(name)) {
+            Ok(file) => match file.try_lock() {
+                Ok(()) => {
+                    held.insert(id.to_string(), file);
+                    true
+                }
+                Err(std::fs::TryLockError::WouldBlock) => false,
+                // A file system without locks is not a reason to refuse.
+                Err(_) => true,
+            },
+            Err(_) => true,
+        }
     }
 
     /// Every folder's conversations, the latest first.
@@ -103,6 +127,7 @@ mod tests {
         assert_eq!(store.list(root).unwrap().len(), 1);
         assert!(store.list(Path::new("/other")).unwrap().is_empty());
         assert_eq!(store.load(&id).unwrap().1.len(), 2);
+        assert!(!Store::open(&home).unwrap().claim(&id), "another holder is told");
         let disk = std::fs::read(home.join("sessions.db")).unwrap();
         assert!(!String::from_utf8_lossy(&disk).contains("private"));
         drop(store);

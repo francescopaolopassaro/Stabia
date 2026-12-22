@@ -9,7 +9,7 @@ mod openai;
 pub(crate) mod tool_text;
 
 pub use anthropic::AnthropicProvider;
-pub use desireeia::DesireeIaProvider;
+pub use desireeia::{unload as unload_local_models, DesireeIaProvider};
 pub use free_router::FreeRouterProvider;
 pub use mock::MockProvider;
 pub use ollama::OllamaProvider;

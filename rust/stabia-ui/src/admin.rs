@@ -165,7 +165,7 @@ fn reload(app: &mut App) {
     }
 }
 
-fn change(app: &mut App, home: &Path, edit: impl FnOnce(&mut Settings), said: String) {
+pub(crate) fn change(app: &mut App, home: &Path, edit: impl FnOnce(&mut Settings), said: String) {
     let done = Settings::load(home).and_then(|mut saved| {
         edit(&mut saved);
         saved.save(home)?;
@@ -175,6 +175,7 @@ fn change(app: &mut App, home: &Path, edit: impl FnOnce(&mut Settings), said: St
         Ok(saved) => {
             app.settings = saved;
             app.info(said);
+            crate::parity::fire(app, "ConfigChange", Some("user_settings"), serde_json::json!({"source": "user_settings"}));
         }
         Err(e) => app.error(format!("not saved: {e}")),
     }
@@ -833,7 +834,11 @@ fn change_folder(app: &mut App, folder: &str) {
             let before = std::mem::replace(&mut app.root, path);
             let provider = app.provider_id.clone();
             match app.new_tab(&provider, None) {
-                Ok(()) => app.info(format!("Now working in {}, in a new tab. The others keep their folder.", app.root.display())),
+                Ok(()) => {
+                    let fields = serde_json::json!({"old_cwd": before, "new_cwd": app.root});
+                    crate::parity::fire(app, "CwdChanged", None, fields);
+                    app.info(format!("Now working in {}, in a new tab. The others keep their folder.", app.root.display()));
+                }
                 Err(e) => {
                     app.root = before;
                     app.error(e);

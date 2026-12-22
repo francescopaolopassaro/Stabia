@@ -129,6 +129,7 @@ pub(crate) fn build(job: &Headless, gate: Arc<PermissionGate>, sink: Arc<dyn Age
         }))
         .with_probe(model_config(&chosen, job.model.as_deref(), job.base_url.as_deref(), &saved).ok())
         .with_hooks(crate::parity::hooks_for(&home, &root, trusted).0?)
+        .with_hook_models(crate::app::hook_models(&router, &saved))
         .with_memory(stabia_core::agents::memory::Memory::new(&home, &root))
         .with_browser(BrowserTool::default())
         .with_squeezer(Arc::new(Squeezer::open(&home)?))
@@ -184,6 +185,7 @@ pub async fn run(job: Headless) -> Result<bool, String> {
         let ask = "Give the final answer now by calling structured_output.".to_string();
         result = agent.send(ask, Default::default()).await.map_err(|e| e.to_string())?;
     }
+    agent.end_session("other").await;
     let structured = agent.structured();
     if schema.is_some() {
         match &structured {

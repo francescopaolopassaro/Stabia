@@ -56,6 +56,7 @@ globset.workspace = true
 
 # Compression
 flate2.workspace = true
+similar.workspace = true
 
 
 # Config / directories

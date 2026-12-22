@@ -427,61 +427,8 @@ impl Tool for FileReplace {
         let content = timeout_future(fs::read_to_string(&file_path), ctx.get_timeout()).await?;
 
         // Apply replacements in order
-        let mut modified = content.clone();
-        let mut changes_made = Vec::new();
-
-        for item in replacements {
-            let find = item.get("find")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow!("Each replacement must have a 'find' string"))?;
-
-            let replacement = item.get("replacement")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow!("Each replacement must have a 'replacement' string"))?;
-
-            let case_sensitive = item.get("case_sensitive")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-
-            let scope = item.get("scope")
-                .and_then(|v| v.as_str())
-                .unwrap_or("all_occurrences");
-
-            let compile_flags: Vec<&str> = if case_sensitive {
-                vec![]
-            } else {
-                vec!["(?i)"]
-            };
-
-            let pattern = compile_flags.concat() + find;
-            
-            let re = regex::Regex::new(&pattern)
-                .map_err(|e| anyhow!("Invalid regex pattern '{}': {}", find, e))?;
-
-            if !re.is_match(&modified) {
-                changes_made.push(format!("Pattern '{}' — no matches", find));
-                continue;
-            }
-
-            match scope {
-                "first_occurrence" => {
-                    if let Some(match_) = re.find(&modified) {
-                        let old_len = match_.as_str().len();
-                        modified.replace_range(match_.start()..match_.end(), replacement);
-                        let delta = replacement.len() as isize - old_len as isize;
-                        changes_made.push(format!("Replaced 1 occurrence of '{}' (+{} chars)", 
-                            find, delta));
-                    }
-                }
-                _ => {
-                    let count = re.find_iter(&modified).count();
-                    modified = re.replace_all(&modified, replacement).into_owned();
-                    let delta = (modified.len() as isize - content.len() as isize) / count as isize;
-                    changes_made.push(format!("Replaced {} occurrences of '{}' (+{} chars)", 
-                        count, find, delta));
-                }
-            }
-        }
+        let (modified, changes_made) =
+            crate::tools::preview::replaced(&content, replacements).map_err(|e| anyhow!(e))?;
 
         // Write the modified content back
         fs::write(&file_path, modified.as_bytes())
@@ -699,6 +646,14 @@ impl Tool for HttpGet {
                     "type": "integer",
                     "description": "Maximum body size in bytes (default: 8388608 / 8 MiB)"
                 },
+                "expect_status": {
+                    "type": "integer",
+                    "description": "Ask again until this status comes, for a service that is starting"
+                },
+                "retries": {
+                    "type": "integer",
+                    "description": "With expect_status: how many times more, a second apart (default 10, most 60)"
+                },
                 "timeout_seconds": {
                     "type": "integer",
                     "description": "Request timeout in seconds (default: 30)"
@@ -737,15 +692,22 @@ impl Tool for HttpGet {
             anyhow!("Failed to build HTTP client: {}", e)
         })?;
 
-        // Build request with custom headers
-        let mut builder = client.get(url);
-        for (k, v) in &headers {
-            builder = builder.header(k, v);
-        }
-
-        let resp = builder.send().await.map_err(|e| {
-            anyhow!("HTTP request failed: {}", e)
-        })?;
+        // Build request with custom headers, again while the expected status has not come.
+        let expected = args["expect_status"].as_u64();
+        let mut left = expected.map_or(0, |_| args["retries"].as_u64().unwrap_or(10).min(60));
+        let resp = loop {
+            let mut builder = client.get(url);
+            for (k, v) in &headers {
+                builder = builder.header(k, v);
+            }
+            let sent = builder.send().await;
+            let arrived = sent.as_ref().is_ok_and(|r| expected.is_none_or(|e| u64::from(r.status().as_u16()) == e));
+            if arrived || left == 0 {
+                break sent.map_err(|e| anyhow!("HTTP request failed: {}", e))?;
+            }
+            left -= 1;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        };
 
         let status = resp.status().as_u16();
         

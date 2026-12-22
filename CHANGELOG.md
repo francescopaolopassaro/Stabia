@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Hooks: the events of a session, a prompt, a tool call, a permission, a sub-agent and a compaction; five kinds
+  (command, http, prompt, agent, mcp_tool); they can refuse, rewrite a call, add context or send the agent back.
+- `@` completes the files and folders of the project.
+- Instructions are read from the user's own `STABIA.md` and from every folder up to the repository's root.
+- A project can forbid commands, files and sites (`permissions.deny`), in every mode.
+- `file_replace` looks for the text itself first and survives wrong indentation; a file changed since it was
+  read is not overwritten; arguments a tool does not have are named.
+- A sub-agent can work in a git worktree of its own; background ones left unfinished start again on resume.
+- A conversation open in another Stabia is resumed as a copy.
+- `{env:NAME}` and `{file:PATH}` in the configuration; `http_get` can wait for a status.
+- `stabia logs`, `stabia hooks`, `stabia mcp`; warnings go to a log file.
+- Changes to files are previewed with line numbers before they are written, in the permission question and in
+  the conversation; `--input-format stream-json` requests carry them in `diff`.
+- `/git`, `/ops` (guided operations), `/failover`, `/errors`, `/unload`, `/decisionmodels`.
+- `/plan`, `/build`, `/ultraplan`, `/install-github-app`, `/export last [N]`, `/colleagues distill`, and the
+  aliases `/fork`, `/plugin`, `/caveman`.
+- The header and the footer no longer cut their text on narrow windows.
 - The context window, the price and the thinking levels are read from the endpoint; the cost is estimated when the
   provider does not say it.
 - DesireeIA: a reply that only counts or only thinks is stopped, broken JSON calls are repaired, `/think` sets the

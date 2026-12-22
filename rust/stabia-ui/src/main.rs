@@ -174,6 +174,21 @@ enum Command {
     ImportKodinn,
     /// Be driven by another program: JSON lines on standard input and output
     Serve,
+    /// The last lines of the log (STABIA_LOG=debug logs more)
+    Logs {
+        #[arg(default_value_t = 50)]
+        lines: usize,
+    },
+    /// The hooks: list, add EVENT TOOL|* COMMAND, remove EVENT N
+    Hooks {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        words: Vec<String>,
+    },
+    /// MCP servers: list, add NAME COMMAND|URL, remove NAME
+    Mcp {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        words: Vec<String>,
+    },
     /// Send a prompt or command to the open interface (after /remote on there)
     Send { text: Vec<String> },
 }
@@ -225,6 +240,7 @@ async fn main() -> anyhow::Result<()> {
         return in_background();
     }
     go_to(&args)?;
+    stabia_ui::start_log();
     if args.trust {
         stabia_ui::trust_folder().map_err(anyhow::Error::msg)?;
     }
@@ -265,6 +281,18 @@ async fn main() -> anyhow::Result<()> {
         }
         Some(Command::Send { text }) => {
             println!("{}", stabia_ui::send_remote(&text.join(" ")).await.map_err(anyhow::Error::msg)?);
+            return Ok(());
+        }
+        Some(Command::Logs { lines }) => {
+            println!("{}", stabia_ui::logs(lines));
+            return Ok(());
+        }
+        Some(Command::Hooks { words }) => {
+            println!("{}", stabia_ui::hooks_listing(&words).map_err(anyhow::Error::msg)?.trim_end());
+            return Ok(());
+        }
+        Some(Command::Mcp { words }) => {
+            println!("{}", stabia_ui::mcp_command(&words).map_err(anyhow::Error::msg)?);
             return Ok(());
         }
         Some(Command::Serve) => {

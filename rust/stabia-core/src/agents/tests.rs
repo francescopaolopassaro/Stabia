@@ -202,7 +202,7 @@ async fn the_task_list_needs_no_permission_and_compaction_keeps_a_summary() {
 
 #[tokio::test]
 async fn a_sub_agent_answers_the_one_that_asked_and_a_hook_can_refuse() {
-    use super::extensions::{Hook, Hooks};
+    use super::extensions::Hooks;
     let job = serde_json::json!({"description": "look", "prompt": "look around"});
     let mut run = run(
         PermissionChoice::Once,
@@ -213,8 +213,8 @@ async fn a_sub_agent_answers_the_one_that_asked_and_a_hook_can_refuse() {
 
     let read = serde_json::json!({"file": "a.txt"});
     let mut run = self::run(PermissionChoice::Once, vec![calls(&[("file_read", read)]), says("done")]);
-    let refuse = Hook { matcher: "file_.*".into(), command: "echo not-today >&2; exit 2".into() };
-    run.agent = run.agent.with_hooks(Hooks { before: vec![refuse], ..Default::default() });
+    let refuse = Hooks::parse(r#"{"PreToolUse": [{"matcher": "file_.*", "command": "echo not-today >&2; exit 2"}]}"#).unwrap();
+    run.agent = run.agent.with_hooks(refuse);
     send(&mut run).await;
     assert!(tool_results(&run)[0].contains("not-today"), "{:?}", tool_results(&run));
 }
@@ -548,4 +548,53 @@ async fn in_auto_mode_a_reviewer_can_refuse_and_never_asks() {
     assert!(results[0].contains("refused by the reviewer model: not asked for"), "{results:?}");
     assert_eq!(std::fs::read_to_string(run.work.join("a.txt")).unwrap(), "good");
     assert!(run.asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn hooks_add_context_rewrite_calls_and_send_the_agent_back() {
+    use super::hooks::Hooks;
+    let mut run = run(
+        PermissionChoice::Deny,
+        vec![calls(&[("file_read", json!({"file": "missing.txt"}))]), says("first"), says("second")],
+    );
+    // The call is rewritten to a.txt and allowed; the first end of turn is refused.
+    let file = r#"{
+        "UserPromptSubmit": [{"command": "echo remember-the-milk"}],
+        "PreToolUse": [{"matcher": "Read", "command": "echo '{\"hookSpecificOutput\":{\"updatedInput\":{\"file_path\":\"a.txt\"}}}'"}],
+        "Stop": [{"command": "test -f once || { touch once; echo not-done >&2; exit 2; }"}]
+    }"#;
+    run.agent = run.agent.with_hooks(Hooks::parse(file).unwrap());
+    let result = send(&mut run).await;
+    assert_eq!(result.text, "second");
+    assert!(tool_results(&run)[0].contains("hello from a"), "{:?}", tool_results(&run));
+    let said: Vec<&str> = run.agent.messages().iter().map(|m| m.content.as_str()).collect();
+    assert!(said.iter().any(|m| m.contains("remember-the-milk")) && said.iter().any(|m| m.contains("not-done")), "{said:?}");
+
+    let mut run = self::run(PermissionChoice::Once, vec![says("never")]);
+    run.agent = run.agent.with_hooks(Hooks::parse(r#"{"UserPromptSubmit": [{"command": "exit 2"}]}"#).unwrap());
+    assert_eq!(send(&mut run).await.outcome, SendOutcome::Silent);
+    assert!(run.provider.calls().is_empty(), "a refused prompt is not sent");
+}
+
+#[tokio::test]
+async fn an_isolated_sub_agent_writes_in_a_worktree_of_its_own() {
+    let job = json!({"description": "edit", "prompt": "write b.txt", "isolation": "worktree"});
+    let mut run = run(
+        PermissionChoice::Once,
+        vec![
+            calls(&[("task", job)]),
+            calls(&[("file_write", json!({"file": "b.txt", "content": "new"}))]),
+            says("written"),
+            says("done"),
+        ],
+    );
+    let git = |words: &[&str]| std::process::Command::new("git").args(words).current_dir(&run.work).output().unwrap();
+    git(&["init"]);
+    git(&["add", "a.txt"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "a"]);
+    send(&mut run).await;
+    assert!(!run.work.join("b.txt").exists(), "the project's own files are untouched");
+    let answer = &tool_results(&run)[0];
+    let name = answer.split("worktrees/").nth(1).and_then(|r| r.split(',').next()).expect("where the work is");
+    assert_eq!(std::fs::read_to_string(run.work.join(".stabia/worktrees").join(name).join("b.txt")).unwrap(), "new");
 }

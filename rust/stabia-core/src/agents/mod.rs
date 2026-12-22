@@ -12,6 +12,8 @@ pub mod copies;
 mod review;
 pub mod colleagues;
 pub mod extensions;
+pub mod hooks;
+pub mod instructions;
 pub mod market;
 pub mod types;
 pub mod memory;
@@ -19,4 +21,4 @@ pub mod plugins;
 #[cfg(test)]
 mod tests;
 
-pub use agent::{Agent, AgentEvent, AgentSink, Inbox, SendOutcome, SendResult, CUT_OFF_MARKER};
+pub use agent::{Agent, AgentEvent, AgentSink, Inbox, ModelByName, SendOutcome, SendResult, CUT_OFF_MARKER};

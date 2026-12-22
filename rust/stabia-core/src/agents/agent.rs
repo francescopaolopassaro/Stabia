@@ -45,6 +45,16 @@ pub const CUT_OFF_MARKER: &str = "\n\n[reply cut off at the output limit]";
 
 /// Compacted when the last request filled this part of the window.
 const COMPACT_AT: f64 = 0.8;
+#[path = "revival.rs"]
+pub(super) mod revival;
+#[path = "isolated.rs"]
+mod isolated;
+#[path = "hooked.rs"]
+mod hooked;
+
+/// A saved provider by name, for the hooks that name one.
+pub type ModelByName = Arc<dyn Fn(&str) -> Option<Arc<dyn LlmProvider>> + Send + Sync>;
+
 const TODO: &str = "todo_write";
 const ASK: &str = "ask_user";
 const LEAVE_PLAN: &str = "exit_plan_mode";
@@ -86,7 +96,8 @@ accomplished, list the remaining tasks and recommend what should be done next.";
 pub enum AgentEvent {
     Text(String),
     Thinking(String),
-    ToolStarted { id: String, name: String, arguments: Value },
+    /// `diff` is what a write is about to change, worked out before it runs.
+    ToolStarted { id: String, name: String, arguments: Value, diff: Vec<String> },
     ToolFinished { id: String, name: String, ok: bool, output: String },
     Notice(String),
     Usage(LlmUsage),
@@ -228,6 +239,22 @@ pub struct Agent {
     last_input: u64,
     host: Option<Arc<dyn Host>>,
     hooks: Hooks,
+    hook_models: Option<ModelByName>,
+    session: String,
+    /// Why the next turn starts a session; `None` once it has.
+    start: Option<&'static str>,
+    /// The model the last turn was answered by.
+    heard_model: Option<Arc<dyn LlmProvider>>,
+    /// The type of a sub-agent.
+    kind: Option<String>,
+    /// A hook asked for the turn to end.
+    /// The files the model has seen, as they were then.
+    /// Background jobs of a resumed conversation, to start again.
+    unfinished: Vec<revival::Unfinished>,
+    seen: std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, (std::time::SystemTime, u64)>>,
+    halted: std::sync::Mutex<Option<String>>,
+    /// The list of steps as last saved.
+    tasks: std::sync::Mutex<Vec<(String, String)>>,
     squeezer: Option<Arc<Squeezer>>,
     /// Servers to start before the first turn.
     /// Files of MCP servers, started before the first turn.
@@ -394,6 +421,15 @@ impl Agent {
             last_input: 0,
             host: None,
             hooks: Hooks::default(),
+            hook_models: None,
+            session: uuid::Uuid::new_v4().to_string(),
+            start: Some("startup"),
+            heard_model: None,
+            kind: None,
+            unfinished: Vec::new(),
+            seen: Default::default(),
+            halted: std::sync::Mutex::new(None),
+            tasks: std::sync::Mutex::new(Vec::new()),
             squeezer: None,
             mcp: Vec::new(),
             focus: None,
@@ -573,6 +609,12 @@ impl Agent {
     }
 
     /// Shortens tool outputs before the model reads them.
+    /// Hooks that name a model find it here.
+    pub fn with_hook_models(mut self, models: ModelByName) -> Self {
+        self.hook_models = Some(models);
+        self
+    }
+
     pub fn with_squeezer(mut self, squeezer: Arc<Squeezer>) -> Self {
         self.squeezer = Some(squeezer);
         self
@@ -636,6 +678,8 @@ impl Agent {
             }
         }
         self.messages.append(&mut messages);
+        self.start = Some("resume");
+        self.unfinished = revival::unfinished(&self.messages);
     }
 
     /// The window is nearly used up: by what the provider counted or, when it counts nothing
@@ -660,7 +704,7 @@ impl Agent {
             memory.set_working("state", &state);
         }
         self.sink.event(AgentEvent::Notice("the context is almost full: compacting".into()));
-        match self.compact(cancel.clone()).await {
+        match self.compact_because("auto", cancel.clone()).await {
             Ok(()) => {
                 self.messages.push(ChatMessage::user(format!(
                     "{state}\nCarry on with the task from where it was: do not re-read what is listed unless it may have changed."
@@ -676,8 +720,16 @@ impl Agent {
 
     /// Replaces the conversation with a summary of it.
     pub async fn compact(&mut self, cancel: CancellationToken) -> Result<(), ProviderError> {
+        self.compact_because("manual", cancel).await
+    }
+
+    async fn compact_because(&mut self, trigger: &str, cancel: CancellationToken) -> Result<(), ProviderError> {
         if self.messages.iter().all(|m| m.role == ChatRole::System) {
             return Ok(());
+        }
+        let verdict = self.hook("PreCompact", Some(trigger), serde_json::json!({"trigger": trigger})).await;
+        if verdict.denies() {
+            return Err(ProviderError::InvalidResponse(format!("a hook refused compaction: {}", verdict.reason)));
         }
         let mut ask = self.messages.clone();
         ask.push(ChatMessage::user(match self.focus.take() {
@@ -707,6 +759,8 @@ impl Agent {
             Err(e) => return Err(e),
         };
         self.clear();
+        self.start = Some("compact");
+        self.hook("PostCompact", Some(trigger), serde_json::json!({"trigger": trigger, "compact_summary": summary})).await;
         self.messages.push(ChatMessage::user(format!(
             "Summary of the conversation so far (the earlier messages were removed to save room):\n\n{summary}"
         )));
@@ -743,6 +797,7 @@ impl Agent {
     /// Forgets the conversation, keeping the system prompt.
     pub fn clear(&mut self) {
         self.compacted_to = None;
+        self.start = Some("clear");
         self.messages.retain(|m| m.role == ChatRole::System);
     }
 
@@ -822,7 +877,8 @@ impl Agent {
                     "prompt": {"type": "string"},
                     "name": {"type": "string", "description": "what the team calls a background worker"},
                     "type": {"type": "string"},
-                    "background": {"type": "boolean"}
+                    "background": {"type": "boolean"},
+                    "isolation": {"type": "string", "enum": ["worktree"], "description": "work in a new git worktree, not in the project's files"}
                 }),
                 &["description", "prompt"],
             ));
@@ -998,7 +1054,7 @@ impl Agent {
     ) -> Result<SendResult, ProviderError> {
         if self.is_full() {
             self.sink.event(AgentEvent::Notice("the context is almost full: compacting".into()));
-            if let Err(e) = self.compact(cancel.clone()).await {
+            if let Err(e) = self.compact_because("auto", cancel.clone()).await {
                 self.sink.event(AgentEvent::Notice(format!("could not compact: {e}")));
             }
         }
@@ -1018,6 +1074,17 @@ impl Agent {
             self.checkpoints.begin_turn();
         }
         let prompt: String = prompt.into();
+        if let Ok(mut halted) = self.halted.lock() {
+            *halted = None;
+        }
+        let added = match self.hooks_before_turn(&prompt).await {
+            Ok(added) => added,
+            Err(why) => {
+                self.sink.event(AgentEvent::Notice(format!("refused by a hook: {why}")));
+                return Ok(SendResult { text: String::new(), outcome: SendOutcome::Silent });
+            }
+        };
+        self.revive().await;
         self.request = prompt.clone();
         let recalled = self.recall_for(&prompt);
         let started = self.messages.len();
@@ -1032,7 +1099,7 @@ impl Agent {
             }
             None => None,
         };
-        let mut message = ChatMessage::user(format!("{prompt}{recalled}{}", hint.unwrap_or_default()));
+        let mut message = ChatMessage::user(format!("{prompt}{added}{recalled}{}", hint.unwrap_or_default()));
         // What the user names with @ goes along as a picture.
         if self.delegates {
             let (images, problems) = crate::llm::images::named_in(&prompt, self.policy.root());
@@ -1041,6 +1108,11 @@ impl Agent {
         }
         self.messages.push(message);
         let result = self.work(cancel).await;
+        if let Err(e) = result.as_ref() {
+            if self.delegates && !matches!(e, ProviderError::Cancelled) {
+                self.hook("StopFailure", None, serde_json::json!({"error": e.to_string()})).await;
+            }
+        }
         self.remember_episode(&prompt, started, &result);
         result
     }
@@ -1092,6 +1164,7 @@ impl Agent {
         let (mut mismatches, mut continuations) = (0, 0);
         let mut retried = false;
         let mut captured = String::new();
+        let mut stop_blocks = 0;
 
         for turn in 0.. {
             // Parameters asked for with tool_search are sent from the next step on.
@@ -1180,7 +1253,18 @@ impl Agent {
                     continue;
                 }
                 if self.delegates {
-                    self.hooks.stop(self.policy.root()).await;
+                    self.hook("MessageDisplay", None, serde_json::json!({"delta": text, "final": true})).await;
+                }
+                if self.delegates || self.kind.is_some() {
+                    let event = if self.delegates { "Stop" } else { "SubagentStop" };
+                    let fields = serde_json::json!({"stop_hook_active": stop_blocks > 0, "last_assistant_message": text});
+                    let verdict = self.hook(event, self.kind.as_deref(), fields).await;
+                    if verdict.denies() && verdict.halt.is_none() && stop_blocks < hooked::MOST_STOP_BLOCKS {
+                        stop_blocks += 1;
+                        captured = String::new();
+                        self.messages.push(nudge(verdict.reason));
+                        continue;
+                    }
                 }
                 return Ok(SendResult { text, outcome });
             }
@@ -1227,6 +1311,16 @@ impl Agent {
                 ));
             }
             self.messages.append(&mut nudges);
+            let batch: Vec<Value> = calls.iter().map(hooked::tool_fields).collect();
+            let after = self.hook("PostToolBatch", None, serde_json::json!({"tool_calls": batch})).await;
+            for context in &after.context {
+                self.messages.push(nudge(format!("<hook-context>\n{context}\n</hook-context>")));
+            }
+            let halt = self.halted.lock().ok().and_then(|mut h| h.take()).or(after.denies().then_some(after.reason));
+            if let Some(why) = halt {
+                self.sink.event(AgentEvent::Notice(format!("a hook ended the turn: {why}")));
+                return Ok(SendResult { text: response.text, outcome: SendOutcome::Stuck });
+            }
             if self.delegates {
                 self.take_inbox();
             }
@@ -1312,12 +1406,64 @@ impl Agent {
     }
 
     async fn invoke(&self, call: &ToolCall) -> String {
+        let mut call = call.clone();
+        // A hook on shell commands sees those left running too.
+        let hooked_as = match call.name.as_str() {
+            BACKGROUND if call.arguments["action"] == "start" => "shell_execute".to_string(),
+            name => name.to_string(),
+        };
+        let verdict = self.hook("PreToolUse", Some(&hooked_as), hooked::tool_fields(&call)).await;
+        if let Some(input) = verdict.input.clone().filter(|_| !verdict.denies()) {
+            call.arguments = hooked::from_aliases(&call.name, input);
+        }
+        let mut refused = verdict.denies().then(|| format!("refused by a hook: {}", verdict.reason));
+        if refused.is_none() && hooked::asks(verdict.decision) {
+            let question = format!("A hook asks you to confirm {}: {}", call.name, verdict.reason);
+            let answer = match &self.host {
+                Some(host) => host.ask(&question, &["Yes".into(), "No".into()]).await,
+                None => None,
+            };
+            if answer.as_deref() != Some("Yes") {
+                refused = Some("a hook asked for your confirmation and it was not given".into());
+            }
+        }
+        if refused.is_none() && call.name == TODO {
+            refused = self.hooks_on_tasks(&call).await.map(|why| format!("refused by a hook: {why}"));
+        }
         self.sink.event(AgentEvent::ToolStarted {
+            diff: crate::tools::preview::of(self.policy.root(), &call.name, &call.arguments),
             id: call.id.clone(),
             name: call.name.clone(),
             arguments: call.arguments.clone(),
         });
-        let (ok, mut output) = self.gated(call).await;
+        let allowed = verdict.decision == Some(crate::agents::hooks::Decision::Allow);
+        let mut denied = refused.is_some();
+        let (ok, mut output) = match refused {
+            Some(why) => (false, why),
+            None => self.gated(&call, allowed, &mut denied).await,
+        };
+        let mut context = verdict.context;
+        if !denied {
+            self.remember_file(&call, ok);
+        }
+        if let Some(note) = self.tools.get(&call.name).and_then(|tool| hooked::unknown_arguments(&call.arguments, &tool.parameters_schema())) {
+            output.push_str(&note);
+        }
+        if !denied {
+            let event = if ok { "PostToolUse" } else { "PostToolUseFailure" };
+            let mut fields = hooked::tool_fields(&call);
+            fields["tool_response"] = serde_json::json!({"output": output});
+            fields["ok"] = ok.into();
+            fields["output"] = output.clone().into();
+            let after = self.hook(event, Some(&hooked_as), fields).await;
+            if after.denies() {
+                context.push(after.reason);
+            }
+            context.extend(after.context);
+        }
+        for said in context {
+            output.push_str(&format!("\n[hook] {said}"));
+        }
         if let Some(decisions) = self.decisions.as_ref().filter(|_| !ok && call.name == "shell_execute") {
             if let Some(level) = decisions.severity(&output).await.filter(|l| *l >= 3) {
                 output.push_str(&format!("\nLocal criticality estimate: {}. Fix this first.", crate::decision::LEVELS[level]));
@@ -1336,7 +1482,7 @@ impl Agent {
     }
 
     /// The only way a tool is run.
-    async fn gated(&self, call: &ToolCall) -> (bool, String) {
+    async fn gated(&self, call: &ToolCall, hook_allows: bool, denied: &mut bool) -> (bool, String) {
         // Only the agent's own notes: nothing to allow.
         if call.name == TODO {
             let tasks: Vec<(String, String)> = call.arguments["tasks"]
@@ -1359,6 +1505,13 @@ impl Agent {
         }
         if !self.may_use(&call.name) {
             return (false, format!("{} is not available in this session", call.name));
+        }
+        if let Some(rule) = crate::permissions::deny::denied(self.policy.root(), &call.name, &call.arguments) {
+            *denied = true;
+            return (false, format!("forbidden by this project's rules: {rule}"));
+        }
+        if let Some(why) = self.changed_since_read(call) {
+            return (false, why);
         }
         if let (STRUCTURED, Some(schema)) = (call.name.as_str(), &self.schema) {
             let problems = crate::tools::schema::check(schema, &call.arguments);
@@ -1425,11 +1578,6 @@ impl Agent {
         if !call.arguments.is_object() {
             return (false, "the arguments were not a JSON object".into());
         }
-        // A hook on shell commands sees those left running too.
-        let hooked = if call.name == BACKGROUND && call.arguments["action"] == "start" { "shell_execute" } else { &call.name };
-        if let Err(reason) = self.hooks.before(self.policy.root(), hooked, &call.arguments).await {
-            return (false, reason);
-        }
         let mut args = call.arguments.clone();
         let extra = self.all_tools && crate::tools::is_extra(&call.name);
         let mut requests = self.policy.requests_for(&call.name, &mut args);
@@ -1440,6 +1588,11 @@ impl Agent {
                     request.display = format!("⚠ the local model finds this risky · {}", request.display);
                 }
             }
+        }
+        // What is about to be written is part of the question.
+        let preview = crate::tools::preview::of(self.policy.root(), &call.name, &call.arguments);
+        for request in requests.iter_mut().filter(|r| r.kind == crate::permissions::PermissionKind::FileWrite) {
+            request.preview = preview.clone();
         }
         let mut approved = Vec::new();
         // A command the sandbox holds runs without asking when the user set it so.
@@ -1463,8 +1616,12 @@ impl Agent {
             }
         }
         for request in &requests {
-            if let PermissionOutcome::Denied(reason) = self.gate.check(&self.policy, request).await {
-                return (false, reason);
+            // A hook that allows answers the question; plan mode still refuses what changes.
+            if !(hook_allows && self.policy.edits() != EditMode::Plan) {
+                if let Some(reason) = self.permit(call, request).await {
+                    *denied = true;
+                    return (false, reason);
+                }
             }
             approved.push(request.display.clone().into());
         }
@@ -1489,11 +1646,7 @@ impl Agent {
             if let (true, Ok(text)) = (call.name == crate::tools::SEND_FILE, &done) {
                 self.sink.event(AgentEvent::Notice(text.clone()));
             }
-            let (ok, mut output) = outcome(done);
-            if let Some(said) = self.hooks.after(self.policy.root(), &call.name, ok, &output).await {
-                output.push_str(&format!("\n[hook] {said}"));
-            }
-            return (ok, output);
+            return outcome(done);
         }
         match self.tools.run_approved(&call.name, &args, approved).await {
             Ok(job) => {
@@ -1502,12 +1655,33 @@ impl Agent {
                 if watched.is_some_and(|before| crate::tools::sandbox::check_after(self.policy.root(), &before)) {
                     output.push_str("\n[sandbox] this command changed what runs later (git's files or Stabia's): further commands ask until /sandbox review");
                 }
-                if let Some(said) = self.hooks.after(self.policy.root(), &call.name, ok, &output).await {
-                    output.push_str(&format!("\n[hook] {said}"));
-                }
                 (ok, output)
             }
             Err(e) => (false, e.to_string()),
+        }
+    }
+
+    /// Asks for one permission, the hooks first; the reason when it is not given.
+    async fn permit(&self, call: &ToolCall, request: &crate::permissions::PermissionRequest) -> Option<String> {
+        let asks = self.policy.edits() != EditMode::Auto && !self.policy.is_silently_allowed(request);
+        if asks {
+            let verdict = self.hook("PermissionRequest", Some(&call.name), hooked::tool_fields(call)).await;
+            match verdict.decision {
+                Some(crate::agents::hooks::Decision::Allow) if self.policy.edits() != EditMode::Plan => return None,
+                Some(crate::agents::hooks::Decision::Deny) => return Some(format!("refused by a hook: {}", verdict.reason)),
+                _ => {}
+            }
+            let fields = serde_json::json!({"notification_type": "permission_prompt", "message": request.display});
+            self.hook("Notification", Some("permission_prompt"), fields).await;
+        }
+        match self.gate.check(&self.policy, request).await {
+            PermissionOutcome::Allowed => None,
+            PermissionOutcome::Denied(reason) => {
+                let mut fields = hooked::tool_fields(call);
+                fields["reason"] = reason.clone().into();
+                self.hook("PermissionDenied", Some(&call.name), fields).await;
+                Some(reason)
+            }
         }
     }
 
@@ -1614,7 +1788,7 @@ impl Agent {
                 let kind = self.types.iter().find(|t| t.name == colleague.kind).or_else(|| self.types.first()).ok_or("no agent type")?;
                 let jobs = jobs.cloned().ok_or("there are no background workers here")?;
                 let description: String = task.chars().take(40).collect();
-                let (id, name) = self.start_background(jobs, kind, &colleague.name, &description, prompt, &colleague.folders);
+                let (id, name) = self.start_background(jobs, kind, &colleague.name, &description, prompt, &colleague.folders, None);
                 self.sink.event(AgentEvent::Errand { job: id, colleague: colleague.name.clone(), task });
                 Ok(format!("{name} is on it (#{id}): its answer will arrive as a message"))
             }
@@ -1654,16 +1828,32 @@ impl Agent {
             return (false, format!("unknown agent type '{wanted}': {}", names.join(", ")));
         };
         let prompt = text("prompt");
+        let worktree = match text("isolation").as_str() {
+            "worktree" => match self.isolate().await {
+                Ok(worktree) => Some(worktree),
+                Err(e) => return (false, e),
+            },
+            "" | "none" => None,
+            other => return (false, format!("unknown isolation '{other}': worktree")),
+        };
         match self.jobs.clone().filter(|_| arguments["background"].as_bool() == Some(true)) {
             Some(jobs) => {
-                let (id, name) = self.start_background(jobs, kind, &text("name"), &text("description"), prompt, &[]);
+                let (id, name) = self.start_background(jobs, kind, &text("name"), &text("description"), prompt, &[], worktree);
                 (true, format!("{name} started in the background as #{id}: its answer will arrive as a message"))
             }
             None => {
                 let mut child = self.child(kind, Arc::new(Quiet(Arc::clone(&self.sink))));
-                match boxed_send(&mut child, prompt, CancellationToken::new()).await {
-                    Ok(result) => (true, result.text),
-                    Err(e) => (false, format!("the sub-agent failed: {e}")),
+                if let Some(worktree) = &worktree {
+                    self.move_into(&mut child, worktree);
+                }
+                let answer = boxed_send(&mut child, prompt, CancellationToken::new()).await;
+                let left = match worktree {
+                    Some(worktree) => worktree.close().await,
+                    None => String::new(),
+                };
+                match answer {
+                    Ok(result) => (true, result.text + &left),
+                    Err(e) => (false, format!("the sub-agent failed: {e}{left}")),
                 }
             }
         }
@@ -1672,7 +1862,7 @@ impl Agent {
     /// Starts a job of the given type that runs beside the conversation.
     pub fn background(&self, kind: &str, name: &str, description: &str, prompt: String) -> Option<usize> {
         let kind = self.types.iter().find(|t| t.name == kind)?;
-        Some(self.start_background(self.jobs.clone()?, kind, name, description, prompt, &[]).0)
+        Some(self.start_background(self.jobs.clone()?, kind, name, description, prompt, &[], None).0)
     }
 
     fn send_message(&self, args: &Value) -> Result<String, String> {
@@ -1726,7 +1916,7 @@ impl Agent {
             }
             for (name, kind, prompt) in wanted {
                 let description: String = prompt.chars().take(60).collect();
-                let (id, name) = self.start_background(jobs.clone(), kind, &name, &description, prompt, &[]);
+                let (id, name) = self.start_background(jobs.clone(), kind, &name, &description, prompt, &[], None);
                 said.push_str(&format!("\n{name} ({}) started as #{id}", kind.name));
             }
         }
@@ -1741,12 +1931,16 @@ impl Agent {
         description: &str,
         prompt: String,
         reads: &[String],
+        worktree: Option<isolated::Worktree>,
     ) -> (usize, String) {
         let mail = Inbox::default();
         let (id, name, cancel) = jobs.start(&kind.name, name, description, Arc::clone(&mail));
         let mut child = self.child(kind, Arc::new(Followed(Arc::clone(&self.sink), jobs.clone(), id)));
         if !reads.is_empty() {
             child.policy = Arc::new(self.policy.also_reading(reads));
+        }
+        if let Some(worktree) = &worktree {
+            self.move_into(&mut child, worktree);
         }
         child.inbox = mail;
         child.name = name.clone();
@@ -1765,9 +1959,13 @@ impl Agent {
                 Ok(result) => (JobState::Finished(result.text.clone()), result.text),
                 Err(e) => (JobState::Failed(e.to_string()), format!("it failed: {e}")),
             };
+            let left = match worktree {
+                Some(worktree) => worktree.close().await,
+                None => String::new(),
+            };
             // A stopped job says nothing.
             if jobs.finish(id, state) {
-                let message = format!("[background agent #{id} {worker} ({description}) has ended]\n{said}");
+                let message = format!("[background agent #{id} {worker} ({description}) has ended]\n{said}{left}");
                 inbox.lock().unwrap_or_else(|e| e.into_inner()).push(message);
                 sink.event(AgentEvent::BackgroundDone { id, description });
             }
@@ -1798,6 +1996,9 @@ impl Agent {
         .with_hooks(self.hooks.clone())
         .with_checkpoints(self.checkpoints.clone());
         child.delegates = false;
+        child.kind = Some(kind.name.clone());
+        child.session = self.session.clone();
+        child.hook_models = self.hook_models.clone();
         child.allowed = self.allowed.clone();
         child.denied = Arc::clone(&self.denied);
         child.roles = Arc::clone(&self.roles);

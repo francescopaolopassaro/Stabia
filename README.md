@@ -132,6 +132,7 @@ Medians on the machine above; yours will differ.
 | Models | `/model` `/providers` `/freerouter` `/localmodels` `/decision` `/think` `/fast` `/roles` |
 | Agents | `/swarm` `/team` `/tasks` `/agents` `/bots` `/colleagues` `/peers` |
 | Session | `/resume` `/sessions` `/branch` `/rewind` `/compact` `/export` `/context` `/stats` |
+| Work | `/plan` `/build` `/ultraplan` `/git` `/ops` `/diff` `/failover` `/errors` |
 | Control | `/mode` `/permissions` `/trust` `/privacy` `/squeeze` `/tpm` `/watchdog` |
 | Extend | `/skills` `/mcp` `/hooks` `/commands` `/memory` `/cognition` |
 

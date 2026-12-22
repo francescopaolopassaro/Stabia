@@ -3,6 +3,7 @@
 mod app;
 mod clipboard;
 mod commands;
+mod devops;
 mod dock;
 mod extra;
 mod control;
@@ -20,6 +21,8 @@ mod usage;
 mod admin;
 mod orchestra;
 mod parity;
+mod paths;
+mod cli;
 mod local;
 mod market;
 mod overrides;
@@ -44,6 +47,7 @@ pub fn trust_folder() -> Result<(), String> {
     rules.set_trust(&root, stabia_core::permissions::TrustState::Trusted).map_err(|e| e.to_string())
 }
 pub use serve::serve;
+pub use cli::{hooks as hooks_listing, logs, mcp as mcp_command, start_log};
 
 /// `stabia send`: hands text to the open interface.
 pub async fn send_remote(text: &str) -> Result<String, String> {

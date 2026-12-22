@@ -120,14 +120,15 @@ fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
                         Span::styled(row, Style::new().add_modifier(Modifier::BOLD)),
                     ]));
                 }
-                for change in diff.iter().take(12) {
-                    let (mark, text) = change.split_at(1);
-                    let color = if mark == "+" { GREEN } else { RED };
-                    let row = wrap(text, width.saturating_sub(7)).swap_remove(0);
-                    lines.push(Line::styled(format!("     {mark} {row}"), style(color)));
+                if !diff.is_empty() {
+                    let count = |mark| diff.iter().filter(|l| l.starts_with(mark)).count();
+                    lines.push(Line::styled(format!("     +{} −{}", count('+'), count('-')), style(MUTED)));
                 }
-                if diff.len() > 12 {
-                    lines.push(Line::styled(format!("     … +{} changed lines", diff.len() - 12), style(MUTED)));
+                for change in diff.iter().take(SHOWN_CHANGES) {
+                    lines.push(changed_line(change, width.saturating_sub(5), "     "));
+                }
+                if diff.len() > SHOWN_CHANGES {
+                    lines.push(Line::styled(format!("     … {} more lines", diff.len() - SHOWN_CHANGES), style(MUTED)));
                 }
                 let rows: Vec<String> = wrap(output.trim_end(), width.saturating_sub(5))
                     .into_iter()
@@ -329,11 +330,8 @@ fn header(frame: &mut Frame, app: &App, area: Rect) {
         Span::styled("  IA AGENT", white),
         Span::styled(format!("   {} · {}", app.provider_name, app.model), style(SKY)),
     ]);
-    let second = Line::styled(
-        format!(" {}  ·  /help for commands  ·  ? for shortcuts", app.policy.root().display()),
-        style(MUTED),
-    );
     let room = Rect { width: inner.width.saturating_sub(word.len() as u16 + 1), ..inner };
+    let second = Line::styled(where_and_help(&app.policy.root().display().to_string(), usize::from(room.width)), style(MUTED));
     frame.render_widget(Paragraph::new(vec![first, second]), room);
     if inner.width > 40 && inner.height > 0 {
         let chip = Rect::new(inner.right() - word.len() as u16 - 1, inner.y, word.len() as u16, 1);
@@ -444,9 +442,29 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
         }
         None => format!("{trust}{}↑ {}↓ · {} ", app.tokens.0, app.tokens.1, app.model),
     };
+    // On a narrow window the reminder of the key gives way to what is at the right.
+    let mode = if mode.chars().count() + right.chars().count() + 3 > usize::from(area.width) {
+        mode.split(" (").next().and_then(|m| m.split(" · ").next()).unwrap_or(mode)
+    } else {
+        mode
+    };
     let [left, end] = Layout::horizontal([Constraint::Min(1), Constraint::Length(right.chars().count() as u16)]).areas(area);
     frame.render_widget(Paragraph::new(Line::styled(format!("  {mode}"), style(color))), left);
     frame.render_widget(Paragraph::new(Line::styled(right, style(MUTED))).right_aligned(), end);
+}
+
+/// The folder and where help is, whole: hints are dropped, then the folder loses its beginning.
+fn where_and_help(folder: &str, width: usize) -> String {
+    let fits = |text: &str| text.chars().count() <= width;
+    for hint in ["  ·  /help for commands  ·  ? for shortcuts", "  ·  /help for commands", "  ·  /help"] {
+        let text = format!(" {folder}{hint}");
+        if fits(&text) {
+            return text;
+        }
+    }
+    let keep = width.saturating_sub(" …  ·  /help".chars().count());
+    let end: String = folder.chars().skip(folder.chars().count().saturating_sub(keep)).collect();
+    format!(" …{end}  ·  /help")
 }
 
 /// What is said under the input for each mode, and its colour (also the input's border).
@@ -490,6 +508,20 @@ fn working(app: &App) -> Line<'static> {
     Line::default()
 }
 
+/// Lines of a change shown in the conversation; the question before it shows all of them.
+const SHOWN_CHANGES: usize = 30;
+
+/// One line of a diff: removed in red, added in green, the rest dim.
+fn changed_line(change: &str, width: usize, indent: &str) -> Line<'static> {
+    let color = match change.chars().next() {
+        Some('+') => GREEN,
+        Some('-') => RED,
+        _ => MUTED,
+    };
+    let row = wrap(change, width).swap_remove(0);
+    Line::styled(format!("{indent}{row}"), style(color))
+}
+
 fn approval(frame: &mut Frame, app: &App, column: Rect, above: u16) {
     let Some(ask) = app.asks.front() else {
         return;
@@ -509,6 +541,7 @@ fn approval(frame: &mut Frame, app: &App, column: Rect, above: u16) {
         let label = clean(&label).replace('\n', " ");
         choices.push(Line::styled(format!(" {mark} {}. {label}", i + 1), look));
     }
+    body.extend(ask.request.preview.iter().map(|change| changed_line(change, inside, " ")));
     let footer = choices.len() as u16;
     let height = (body.len() as u16 + footer + 3).min(above.max(footer + 4)).min(frame.area().height);
     let rect = Rect::new(column.x, above.saturating_sub(height), width, height);
@@ -580,9 +613,9 @@ fn menu(frame: &mut Frame, app: &App, column: Rect, above: u16) {
         .iter()
         .enumerate()
         .skip(first)
-        .map(|(i, (name, what))| {
+        .map(|(i, row)| {
             let look = if i == chosen { style(SKY) } else { style(MUTED) };
-            Line::styled(format!("  {name:<14} {what}"), look)
+            Line::styled(format!("  {}", row.shown), look)
         })
         .collect();
     let rect = Rect::new(column.x, above - height, column.width, height);
@@ -688,9 +721,12 @@ fn interface(frame: &mut Frame, app: &mut App, with_avatar: bool) {
     let lines = transcript(app, usize::from(middle.width));
     let most = lines.len().saturating_sub(usize::from(middle.height));
     app.scroll = app.scroll.min(most);
+    // The greeting stays only while what is written above it leaves it room.
+    let high = if middle.width >= 40 && middle.height >= 12 { 11 } else { 4 };
+    let clear = lines.len() <= usize::from(middle.height.saturating_sub(high) / 2);
     let shown: Vec<Line> = lines.into_iter().skip(most - app.scroll).take(usize::from(middle.height)).collect();
     frame.render_widget(Paragraph::new(shown), middle);
-    if app.entries.iter().all(|e| matches!(e, Entry::Info(_) | Entry::Notice(_))) && !app.dock_shown {
+    if clear && app.entries.iter().all(|e| matches!(e, Entry::Info(_) | Entry::Notice(_))) && !app.dock_shown {
         greeting(frame, middle);
     }
     // An open panel takes the whole room of the conversation.
