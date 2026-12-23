@@ -1,0 +1,40 @@
+{
+  "name": "stabia",
+  "displayName": "Stabia",
+  "description": "The Stabia coding agent in VS Code: chat, approvals and the selection, over `stabia serve`.",
+  "version": "0.1.2",
+  "publisher": "stabia",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/francescopaolopassaro/Stabia.git", "directory": "vscode-extension" },
+  "engines": { "vscode": "^1.90.0" },
+  "categories": ["AI", "Chat"],
+  "main": "./extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false, "description": "The agent reads and changes files and runs commands." },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "viewsContainers": { "activitybar": [{ "id": "stabia", "title": "Stabia", "icon": "media/icon.svg" }] },
+    "views": { "stabia": [{ "type": "webview", "id": "stabia.chat", "name": "Chat" }] },
+    "commands": [
+      { "command": "stabia.askSelection", "title": "Stabia: Ask about the selection" },
+      { "command": "stabia.newConversation", "title": "Stabia: New conversation" },
+      { "command": "stabia.stop", "title": "Stabia: Stop" },
+      { "command": "stabia.terminal", "title": "Stabia: Open in a terminal" }
+    ],
+    "menus": { "editor/context": [{ "command": "stabia.askSelection", "when": "editorHasSelection", "group": "stabia" }] },
+    "configuration": {
+      "title": "Stabia",
+      "properties": {
+        "stabia.path": { "type": "string", "default": "stabia", "scope": "machine", "description": "The stabia program." },
+        "stabia.provider": { "type": "string", "default": "", "scope": "machine", "description": "Provider; Stabia's own when empty." },
+        "stabia.model": { "type": "string", "default": "", "scope": "machine", "description": "Model; the provider's own when empty." },
+        "stabia.permissionMode": {
+          "type": "string", "default": "", "scope": "machine",
+          "enum": ["", "always-ask", "accept-edits", "plan", "auto"],
+          "description": "When empty, Stabia asks here before what needs a permission."
+        }
+      }
+    }
+  }
+}

@@ -769,7 +769,7 @@ fn provider_exact(
 }
 
 pub(crate) fn system_prompt(root: &std::path::Path, trusted: bool) -> String {
-    let (shell, _, _) = shell_program();
+    let (shell, _, _) = stabia_core::jobs::builtin_tools::command_shell();
     let mut prompt = format!(
         "You are Stabia, a coding agent working in a terminal for the person you are talking to.\n\
          Working folder: {}\nOperating system: {}\nShell: {}\n\

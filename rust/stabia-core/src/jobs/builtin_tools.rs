@@ -161,6 +161,15 @@ pub fn shell_program() -> (PathBuf, &'static [&'static str], bool) {
     }
 }
 
+/// The shell the model's commands run in. Git Bash does not start at low integrity, so inside the
+/// Windows sandbox it is PowerShell.
+pub fn command_shell() -> (PathBuf, &'static [&'static str], bool) {
+    if cfg!(windows) && crate::tools::sandbox::load().enabled {
+        return ("powershell.exe".into(), &["-NoProfile", "-NonInteractive", "-Command"], false);
+    }
+    shell_program()
+}
+
 // ─── FileRead ───────────────────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
@@ -505,7 +514,7 @@ impl Tool for ShellExecute {
         let timeout_secs = arg_usize(args, "timeout_seconds").unwrap_or(None).map(|secs| Duration::from_secs(secs as u64));
         
         // The whole line goes to the shell, exactly as it was approved.
-        let (shell, flags, _) = shell_program();
+        let (shell, flags, _) = command_shell();
         let _program = shell.display().to_string();
         let mut extra_args: Vec<String> = flags.iter().map(|f| f.to_string()).collect();
         extra_args.push(command_str.to_string());

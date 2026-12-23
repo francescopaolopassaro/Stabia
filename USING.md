@@ -131,9 +131,22 @@ It can start programs, so install only what you trust.
 Ask Stabia to do something later or every so often ("check the build every 10 minutes"): schedules hold while it is
 open. A bot with a `cron` runs the same way.
 
-`/sandbox on` runs the model's shell commands contained with bubblewrap (Linux only): the project and the package
-caches writable, the rest read-only, credential folders empty. `/sandbox network off` cuts the network too. It does
-not contain plugins, MCP servers, hooks or the file tools.
+To run a task with Stabia closed, in the current folder:
+
+```
+stabia schedule add "0 7 * * 1-5" "run the tests and report only failures"
+stabia schedule            # list · remove ID · run ID
+```
+
+The system's scheduler (Task Scheduler, or `crontab`) looks every minute; a run missed while the computer is off is
+not made up. Answers go to `~/.stabia/logs/schedules`. Actions needing a permission are refused unless you add
+`accept-edits` or `auto` after the task. Only you can add these: the model cannot. `/schedule` does the same.
+
+`/sandbox on` runs the model's shell commands contained: the project and the package caches writable, credential
+folders closed. On Linux (bubblewrap) the rest is read-only and `/sandbox network off` cuts the network. On Windows
+(integrity levels, no administrator needed) commands run in PowerShell, the network is not restricted, files they
+create stay low integrity, and `/sandbox off` gives the folders back. macOS has none yet. The sandbox does not contain
+plugins, MCP servers, hooks or the file tools.
 
 `/theme light|mono`, `/vim`.
 

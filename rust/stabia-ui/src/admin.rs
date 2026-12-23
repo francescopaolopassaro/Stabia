@@ -71,6 +71,7 @@ pub(crate) fn run(app: &mut App, command: &str, rest: &[&str], argument: &str) -
         "/statusline" => status_line(app, argument),
         "/reviewer" => reviewer(app, argument),
         "/advisor" => advisor(app, argument),
+        "/schedule" => schedule(app, rest),
         "/a365" => app.info(stabia_core::a365::settings().describe()),
         "/cd" => change_folder(app, argument),
         "/autocompact" => auto_compact(app, rest),
@@ -756,21 +757,30 @@ fn sandbox(app: &mut App, rest: &[&str]) {
             }
         }
         [] | ["edit"] => {
-            let state = match (settings.enabled, sandbox::bubblewrap()) {
+            let state = match (settings.enabled, sandbox::engine()) {
                 (true, Some(_)) => "on: the model's commands run contained",
                 (true, None) => "on, but bubblewrap is not available: commands run NOT contained",
                 (false, _) => "off",
             };
             return app.info(format!(
                 "Sandbox {state}. Network {}.\nWritable: the project, /tmp, the package caches{}.\nHidden: the usual credential folders{}.\n\
-                 /sandbox on | off | network on|off | auto on|off (no questions for contained commands) | review · more folders in ~/.stabia/sandbox.json. Linux only (bubblewrap).",
+                 /sandbox on | off | network on|off | auto on|off (no questions for contained commands) | review · more folders in ~/.stabia/sandbox.json.\n{}",
+                if cfg!(windows) {
+                    "Windows: integrity levels. Commands run in PowerShell. The network is not restricted, and with `network off` nothing runs. Files a \
+                     contained command creates are low integrity; /sandbox off gives the folders back."
+                } else {
+                    "Linux: bubblewrap."
+                },
                 if settings.network { "open" } else { "closed" },
                 settings.writable.iter().map(|w| format!(", {w}")).collect::<String>(),
                 settings.hidden.iter().map(|h| format!(", {h}")).collect::<String>(),
             ));
         }
         ["on"] => settings.enabled = true,
-        ["off"] => settings.enabled = false,
+        ["off"] => {
+            settings.enabled = false;
+            sandbox::restore().into_iter().for_each(|problem| app.error(problem));
+        }
         ["network", "on"] => settings.network = true,
         ["network", "off"] => settings.network = false,
         ["auto", "on"] => settings.auto_allow = true,
@@ -782,11 +792,42 @@ fn sandbox(app: &mut App, rest: &[&str]) {
         _ => return app.error("/sandbox [on | off | network on|off | auto on|off | review | list | create | open | diff | apply | close]"),
     }
     match sandbox::save(&settings) {
-        Ok(()) if settings.enabled && sandbox::bubblewrap().is_none() => {
-            app.error("Saved, but bubblewrap is not available here (Linux only): commands are NOT contained.")
+        Ok(()) if settings.enabled && sandbox::engine().is_none() => {
+            app.error("Saved, but nothing can contain commands here: they are NOT contained.")
         }
         Ok(()) => app.info("Sandbox saved: it holds from the next command."),
         Err(e) => app.error(e),
+    }
+}
+
+/// The tasks that run with Stabia closed, in this folder.
+fn schedule(app: &mut App, rest: &[&str]) {
+    use stabia_core::schedules;
+    const HOW: &str = "/schedule · add MIN HOUR DAY MONTH WEEKDAY TASK · remove ID. It runs also with Stabia closed.";
+    let home = settings::home();
+    match rest {
+        [] | ["list"] => app.info(format!("{}\n{HOW}", schedules::list(&home))),
+        ["add", minute, hour, day, month, week, task @ ..] if !task.is_empty() => {
+            let cron = [*minute, *hour, *day, *month, *week].join(" ");
+            let added = schedules::add(&home, &cron, &task.join(" "), &app.root, "").and_then(|id| {
+                schedules::install(&home, true).map(|()| id).map_err(|e| {
+                    let _ = schedules::remove(&home, id);
+                    format!("the system's scheduler refused: {e}")
+                })
+            });
+            match added {
+                Ok(id) => app.info(format!("Schedule {id} added. Answers go to logs/schedules; what needs a permission is refused.")),
+                Err(e) => app.error(e),
+            }
+        }
+        ["remove", id] => {
+            let removed = id.parse().map_err(|_| HOW.to_string()).and_then(|id| schedules::remove(&home, id));
+            match removed.and_then(|left| if left { Ok(()) } else { schedules::install(&home, false) }) {
+                Ok(()) => app.info("Removed."),
+                Err(e) => app.error(e),
+            }
+        }
+        _ => app.error(HOW),
     }
 }
 

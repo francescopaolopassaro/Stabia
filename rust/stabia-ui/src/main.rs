@@ -191,6 +191,11 @@ enum Command {
     },
     /// Microsoft Agent 365: status, or `serve` to answer its messages and notifications
     A365 { words: Vec<String> },
+    /// Tasks that run with Stabia closed: list, add "CRON" "TASK", remove ID, run ID
+    Schedule {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        words: Vec<String>,
+    },
     /// Send a prompt or command to the open interface (after /remote on there)
     Send { text: Vec<String> },
 }
@@ -242,6 +247,18 @@ async fn main() -> anyhow::Result<()> {
         let input = std::io::stdin().lock();
         return stabia_core::plugins::serve(library.as_ref(), input, Box::new(std::io::stdout())).map_err(anyhow::Error::msg);
     }
+    // A contained command on Windows: this process lowers itself and runs it.
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|a| a == stabia_core::tools::sandbox::RUN_ARGUMENT) {
+        let rest: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
+        match stabia_core::tools::sandbox::run_contained(&rest) {
+            Ok(code) => std::process::exit(code),
+            Err(why) => {
+                eprintln!("sandbox: {why}");
+                std::process::exit(126);
+            }
+        }
+    }
     let mut args = Args::parse();
     if args.background {
         return in_background();
@@ -288,6 +305,13 @@ async fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         Some(Command::A365 { words }) => return stabia_ui::a365(&words).await.map_err(anyhow::Error::msg),
+        Some(Command::Schedule { words }) => {
+            let said = stabia_ui::schedule(&words).await.map_err(anyhow::Error::msg)?;
+            if !said.is_empty() {
+                println!("{said}");
+            }
+            return Ok(());
+        }
         Some(Command::Send { text }) => {
             println!("{}", stabia_ui::send_remote(&text.join(" ")).await.map_err(anyhow::Error::msg)?);
             return Ok(());

@@ -80,6 +80,48 @@ pub fn trust_folder() -> Result<(), String> {
 pub use serve::serve;
 pub use cli::{hooks as hooks_listing, logs, mcp as mcp_command, start_log};
 
+/// `stabia schedule`: tasks that run with Stabia closed.
+pub async fn schedule(words: &[String]) -> Result<String, String> {
+    use stabia_core::schedules;
+    const HOW: &str = "stabia schedule [list] · add \"CRON\" \"TASK\" [accept-edits|auto] · remove ID · run ID";
+    let home = settings::home();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        [] | ["list"] => Ok(schedules::list(&home)),
+        ["add", cron, task, rest @ ..] => {
+            let folder = std::env::current_dir().map_err(|e| e.to_string())?;
+            let id = schedules::add(&home, cron, task, &folder, rest.first().copied().unwrap_or_default())?;
+            if let Err(e) = schedules::install(&home, true) {
+                let _ = schedules::remove(&home, id);
+                return Err(format!("the system's scheduler refused: {e}"));
+            }
+            Ok(format!("Schedule {id} added: it runs in {} also with Stabia closed. Answers go to logs/schedules.", folder.display()))
+        }
+        ["remove", id] => {
+            let left = schedules::remove(&home, id.parse().map_err(|_| HOW)?)?;
+            if !left {
+                schedules::install(&home, false)?;
+            }
+            Ok("Removed.".into())
+        }
+        ["run", id] => {
+            let wanted: usize = id.parse().map_err(|_| HOW)?;
+            let found = schedules::load(&home).into_iter().find(|s| s.id == wanted).ok_or("no such schedule")?;
+            Ok(format!("Answer in {}", schedules::run(&home, &found).await?.display()))
+        }
+        ["tick"] => {
+            let due = schedules::due(&home, chrono::Local::now());
+            for outcome in futures::future::join_all(due.iter().map(|s| schedules::run(&home, s))).await {
+                if let Err(e) = outcome {
+                    tracing::warn!("{e}");
+                }
+            }
+            Ok(String::new())
+        }
+        _ => Err(HOW.into()),
+    }
+}
+
 /// `stabia send`: hands text to the open interface.
 pub async fn send_remote(text: &str) -> Result<String, String> {
     remote::send(&settings::home(), text).await

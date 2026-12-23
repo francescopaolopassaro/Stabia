@@ -4,7 +4,7 @@
 
 ### The coding agent that thinks on your machine, works as a swarm, and keeps your data yours.
 
-🏢 **The only Rust coding agent compatible with [Microsoft Agent 365](#-microsoft-agent-365)**
+🏢 **A Rust coding agent with [Microsoft Agent 365](#-microsoft-agent-365) built in**
 
 **Local decision models · layered CoALA memory · multi-provider teams · free models out of the box · a real browser**
 
@@ -15,7 +15,7 @@
 
 ![Stabia in the terminal](docs/images/demo.gif)
 
-[Quick start](#-quick-start) · [Features](#-features) · [Performance](#-performance) · [Agent 365](#-microsoft-agent-365) · [Commands](#-commands) · [Automate](SCRIPTING.md) · [Contribute](CONTRIBUTING.md)
+[Quick start](#-quick-start) · [Features](#-features) · [Performance](#-performance) · [Agent 365](#-microsoft-agent-365) · [Compare](#-how-it-compares) · [Commands](#-commands) · [Automate](SCRIPTING.md) · [Contribute](CONTRIBUTING.md)
 
 ⭐ **If Stabia is useful to you, star it: it is how others find it.**
 
@@ -44,6 +44,59 @@ Most agents send every thought to one remote model. Stabia splits the work:
 | What did we learn last time? | **layered memory** (CoALA): working, episodic, semantic, procedural |
 | Who plans, who builds, who reviews? | **a team**, each role on the provider and model you choose |
 | What if I have no API key? | **Free Router**, or a GGUF model on your own GPU |
+
+## 🖥️ Kodinn and Stabia
+
+Stabia is the Rust port of **Kodinn CLI**, its terminal version. For the desktop experience, see
+**[kodinn.digitalsolutions.it](https://kodinn.digitalsolutions.it)**.
+
+## 🆚 How it compares
+
+| | **Stabia** | Claude Code | OpenCode | Codex CLI | Gemini CLI | Copilot CLI | Aider |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+| Open-source licence | ✅ MIT | ❌ | ✅ MIT | ✅ Apache | ✅ Apache | ➖ | ✅ Apache |
+| **Local and free** | | | | | | | |
+| Any model provider | ✅ | ◐ Claude models | ✅ | ✅ | ➖ | ✅ | ✅ |
+| Local models (Ollama and others) | ✅ | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Inference inside the program, no server | ✅ | ❌ | ➖ | ➖ | ➖ | ❌ | ❌ |
+| Router over free tiers | ✅ | ➖ | ➖ | ➖ | ➖ | ➖ | ❌ |
+| Local decision models | ✅ | ◐ | ➖ | ➖ | ➖ | ◐ | ❌ |
+| **Agents** | | | | | | | |
+| Sub-agents | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Teams of agents | ✅ | ✅ | ◐ | ◐ | ◐ | ➖ | ❌ |
+| Workflows of dependent, checked steps | ✅ | ◐ scripts | ➖ | ➖ | ➖ | ➖ | ❌ |
+| A second model that reviews | ✅ | ◐ deprecated | ➖ | ✅ | ➖ | ➖ | ◐ |
+| Memory across sessions | ✅ | ✅ | ❌ | ✅ opt-in | ✅ | ✅ | ❌ |
+| **Privacy and cost** | | | | | | | |
+| Masks personal data before it is sent | ✅ | ➖ | ➖ | ➖ | ➖ | ➖ | ❌ |
+| Compresses tool output | ✅ | ➖ | ◐ truncates | ➖ | ➖ | ➖ | ❌ |
+| Compacts long conversations | ✅ | ✅ | ✅ | ◐ | ◐ | ✅ | ❌ |
+| **Working on code** | | | | | | | |
+| MCP | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Hooks | ✅ | ✅ | ◐ | ✅ | ✅ | ✅ | ❌ |
+| Plugins | ✅ | ✅ | ✅ | ✅ | ✅ | ➖ | ❌ |
+| Plan mode | ✅ | ✅ | ✅ | ➖ | ✅ | ✅ | ◐ |
+| Undo of file changes | ✅ | ✅ | ✅ | ➖ | ✅ | ➖ | ◐ git |
+| Language servers | ✅ | ✅ | ✅ | ➖ | ➖ | ➖ | ❌ |
+| Browser control | ✅ | ✅ | ◐ desktop app | ◐ app and cloud | ➖ | ◐ preview | ❌ |
+| OS sandbox | ◐ Linux, Windows | ✅ macOS, Linux | ❌ | ✅ all three | ✅ all three | ◐ | ❌ |
+| **Where it runs** | | | | | | | |
+| Headless, for scripts | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| IDE, desktop or web app | ◐ VS Code³ | ✅ | ✅ | ✅ | ◐ IDE | ◐ | ◐ |
+| Scheduled tasks | ✅ also when closed | ✅ | ◐ background | ✅ app | ➖ | ➖ | ❌ |
+| **Enterprise** | | | | | | | |
+| Microsoft Agent 365 | ✅ built in¹ | ◐ governed² | ➖ | ◐ governed² | ➖ | ◐ governed² | ➖ |
+
+✅ yes · ◐ partly · ❌ no · ➖ not found in the documentation we checked
+
+Read from each project's public documentation in December 2026; these tools change quickly, so
+[tell us](https://github.com/francescopaolopassaro/Stabia/issues) what is out of date. Privacy and compression are
+off until you turn them on in Stabia.
+
+¹ Stabia reports its own runs; not yet verified against a live tenant.
+³ Stabia is the terminal program, with a [VS Code extension](vscode-extension/README.md). For a desktop application see [Kodinn](https://kodinn.digitalsolutions.it).
+² Agent 365 discovers, audits or protects these from outside, per
+[public reports](https://agentandcopilot.com/ai-and-copilots/agent-365-enhanced-with-granular-controls-and-governance-for-ai-agents-running-locally/).
 
 ## 🚀 Quick start
 
@@ -236,6 +289,11 @@ port, `STABIA_A365_ALLOWED_SENDERS` who gets an answer.
 
 The `KODINNCLI_A365*` names of Kodinn CLI work too. The secret is removed from the environment at start, so
 commands run by the agent do not see it.
+
+## 🧑‍💻 VS Code
+
+A chat in the side bar with approvals, tool output and "ask about the selection": see
+**[vscode-extension](vscode-extension/README.md)**.
 
 ## 🧩 Write a plugin
 

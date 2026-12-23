@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
-use crate::jobs::builtin_tools::shell_program;
 
 /// Lines kept for one command: the oldest are dropped.
 const KEPT: usize = 2_000;
@@ -84,7 +83,7 @@ impl Shells {
         if self.running() >= AT_ONCE {
             return Err(format!("{AT_ONCE} commands are already running: stop one"));
         }
-        let (shell, flags, _) = shell_program();
+        let (shell, flags, _) = crate::jobs::builtin_tools::command_shell();
         let mut arguments: Vec<String> = flags.iter().map(|f| f.to_string()).collect();
         arguments.push(command.to_string());
         let (shell, arguments) = crate::tools::sandbox::wrap(shell, arguments, root, folder);

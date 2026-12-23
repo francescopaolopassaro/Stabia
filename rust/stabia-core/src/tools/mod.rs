@@ -8,6 +8,8 @@ pub mod native;
 pub mod ops;
 pub mod preview;
 pub mod sandbox;
+#[cfg(windows)]
+mod sandbox_windows;
 pub mod schema;
 pub mod web;
 pub mod worktree;

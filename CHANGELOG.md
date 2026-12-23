@@ -2,6 +2,10 @@
 
 ## 0.1.2
 
+- A VS Code extension (`vscode-extension/`): chat, approvals and questions, the selection, over `stabia serve`.
+- `stabia schedule` (and `/schedule`): tasks the system's scheduler runs with Stabia closed.
+- `/sandbox` works on Windows, without administrator rights: the command writes only in the project and the caches
+  and cannot read the credential folders. Commands run in PowerShell there; the network is not restricted.
 - Microsoft Agent 365: each run is reported as OTLP spans (run, model requests, tools) to Agent 365, an OTLP
   collector or a file; message text and arguments only when asked. MCP servers governed by Agent 365.
   `stabia a365 serve` answers its messages, e-mails and document mentions. Off unless `STABIA_A365=1`.

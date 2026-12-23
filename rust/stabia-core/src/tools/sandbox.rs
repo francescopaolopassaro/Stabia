@@ -1,6 +1,6 @@
-//! Shell commands run contained with bubblewrap, after Kodinn CLI: the file system read-only, the
-//! project and the caches writable, the places that hold credentials seen empty. Linux only, as
-//! there; elsewhere commands run as they are and `/sandbox` says so.
+//! Shell commands run contained: the file system read-only, the project and the caches writable, the
+//! places that hold credentials closed. bubblewrap on Linux, as in Kodinn CLI; integrity labels on
+//! Windows (`sandbox_windows`); on macOS commands run as they are and `/sandbox` says so.
 //!
 //! The settings are the user's own (`~/.stabia/sandbox.json`): nothing a project brings can widen
 //! them.
@@ -101,6 +101,13 @@ fn arguments(settings: &SandboxSettings, home: &Path, root: &Path, folder: &Path
 /// they are when it is off or unavailable.
 pub fn wrap(program: PathBuf, args: Vec<String>, root: &Path, folder: &Path) -> (PathBuf, Vec<String>) {
     let settings = load();
+    if cfg!(windows) && settings.enabled {
+        // Without this program there is nothing to contain it with, and nothing is run.
+        let me = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("stabia-sandbox-unavailable"));
+        let mut all = vec![RUN_ARGUMENT.to_string(), root.display().to_string(), "--".into(), program.to_string_lossy().into_owned()];
+        all.extend(args);
+        return (me, all);
+    }
     let Some(bwrap) = bubblewrap().filter(|_| settings.enabled) else {
         return (program, args);
     };
@@ -126,13 +133,91 @@ fn secret_variable(name: &str) -> bool {
         || ["DATABASE_URL", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "TMUX", "TMUX_PANE", "DISPLAY", "WAYLAND_DISPLAY"].contains(&upper.as_str())
 }
 
+/// The first argument of the process that contains a command on Windows.
+pub const RUN_ARGUMENT: &str = "sandbox-run";
+
+/// What contains commands on this system, when something can.
+pub fn engine() -> Option<&'static str> {
+    if cfg!(windows) {
+        Some("Windows integrity levels")
+    } else {
+        bubblewrap().map(|_| "bubblewrap")
+    }
+}
+
+/// Takes back what the sandbox changed on disk (Windows).
+pub fn restore() -> Vec<String> {
+    #[cfg(windows)]
+    return super::sandbox_windows::restore(&user_home());
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+/// `stabia sandbox-run ROOT -- PROGRAM ARGS`: this process lowers itself, runs the program and
+/// returns its exit code. Anything that cannot be contained is not run.
+#[cfg(windows)]
+pub fn run_contained(args: &[std::ffi::OsString]) -> Result<i32, String> {
+    let [root, separator, program, rest @ ..] = args else { return Err("usage: sandbox-run ROOT -- PROGRAM ARGS".into()) };
+    if separator != "--" {
+        return Err("usage: sandbox-run ROOT -- PROGRAM ARGS".into());
+    }
+    contain(&user_home(), &load(), Path::new(root), program, rest)
+}
+
+#[cfg(windows)]
+fn contain(home: &Path, settings: &SandboxSettings, root: &Path, program: &std::ffi::OsStr, args: &[std::ffi::OsString]) -> Result<i32, String> {
+    use super::sandbox_windows as windows;
+    let root = std::fs::canonicalize(root).map(plain).map_err(|e| e.to_string())?;
+    if !settings.network {
+        return Err("the network cannot be closed on Windows: nothing was run. /sandbox network on, or /sandbox off.".into());
+    }
+    // Making the home folder or a whole drive writable would contain nothing.
+    if home.starts_with(&root) || root.parent().is_none() {
+        return Err(format!("{} holds the home folder: open a project folder to use the sandbox", root.display()));
+    }
+    let temp = home.join("AppData").join("LocalLow").join("stabia-sandbox");
+    std::fs::create_dir_all(&temp).map_err(|e| e.to_string())?;
+    windows::make_writable(home, &temp)?;
+    windows::make_writable(home, &root)?;
+    let expand = |p: &String| match p.strip_prefix("~/") {
+        Some(rest) => Some(home.join(rest)),
+        None => Some(PathBuf::from(p)).filter(|p| p.is_absolute()),
+    };
+    for path in CACHES.iter().map(|c| home.join(c)).chain(settings.writable.iter().filter_map(expand)).filter(|p| p.exists()) {
+        windows::make_writable(home, &path)?;
+    }
+    for path in SECRETS.iter().map(|s| home.join(s)).chain(settings.hidden.iter().filter_map(expand)).filter(|p| p.exists()) {
+        windows::hide(&path)?;
+    }
+    windows::end_children_with_me()?;
+    windows::lower_self()?;
+    let mut command = std::process::Command::new(program);
+    command.args(args).env("TEMP", &temp).env("TMP", &temp);
+    for (name, _) in std::env::vars_os() {
+        if secret_variable(&name.to_string_lossy()) {
+            command.env_remove(name);
+        }
+    }
+    let status = command.status().map_err(|e| format!("{}: {e}", Path::new(program).display()))?;
+    Ok(status.code().unwrap_or(1))
+}
+
+/// `canonicalize` answers with the `\\?\` form, which the security calls and people do not want.
+#[cfg(windows)]
+fn plain(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
+        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
 /// Set when a contained command changed what runs later, outside the sandbox.
 static TAMPERED: AtomicBool = AtomicBool::new(false);
 
 /// Whether a command contained here may run without asking.
 pub fn allows() -> bool {
     let settings = load();
-    settings.enabled && settings.auto_allow && bubblewrap().is_some() && !TAMPERED.load(Ordering::SeqCst)
+    settings.enabled && settings.auto_allow && engine().is_some() && !TAMPERED.load(Ordering::SeqCst)
 }
 
 /// `/sandbox review`: the user has looked, contained commands may run without asking again.
@@ -186,6 +271,54 @@ mod tests {
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(root.join("inside").is_file(), "{said} {}", String::from_utf8_lossy(&out.stderr));
         assert!(!said.contains("id") && !said.contains("WROTE") && !home.join("outside").exists(), "{said}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The contained process of the test below: it lowers itself, so it must not be the test run.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "started by the test below"]
+    fn contained_helper() {
+        let Ok(base) = std::env::var("STABIA_TEST_SANDBOX").map(PathBuf::from) else { return };
+        let script = std::env::var("STABIA_TEST_SCRIPT").unwrap_or_default();
+        let shell = PathBuf::from("powershell.exe");
+        let mut args: Vec<std::ffi::OsString> = ["-NoProfile", "-NonInteractive", "-Command"].iter().map(Into::into).collect();
+        args.push(script.into());
+        let settings = SandboxSettings { enabled: true, ..Default::default() };
+        match contain(&base.join("home"), &settings, &base.join("project"), shell.as_os_str(), &args) {
+            Ok(code) => println!("exit {code}"),
+            Err(why) => println!("refused: {why}"),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_contained_command_writes_the_project_and_cannot_read_the_secrets() {
+        let base = std::env::temp_dir().join(format!("stabia-sandbox-{}", uuid::Uuid::new_v4()));
+        let (home, root) = (base.join("home"), base.join("project"));
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(home.join(".ssh/id"), "s3cr3t").unwrap();
+        std::fs::write(root.join("old.txt"), "old").unwrap();
+        let script = format!(
+            "Set-Content '{r}\\inside.txt' ok; Set-Content '{r}\\old.txt' changed; Get-Content '{h}\\.ssh\\id'; Set-Content '{h}\\outside.txt' no; echo done",
+            r = root.display(),
+            h = home.display()
+        );
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tools::sandbox::tests::contained_helper", "--ignored", "--nocapture"])
+            .env("STABIA_TEST_SANDBOX", &base)
+            .env("STABIA_TEST_SCRIPT", &script)
+            .output()
+            .unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(root.join("inside.txt").is_file(), "{said}");
+        assert!(std::fs::read(root.join("old.txt")).unwrap() != b"old", "{said}");
+        assert!(!said.contains("s3cr3t") && !home.join("outside.txt").exists(), "{said}");
+        assert!(said.contains("done"), "{said}");
+        // The user, at normal integrity, still reads them.
+        assert_eq!(std::fs::read_to_string(home.join(".ssh/id")).unwrap(), "s3cr3t");
+        assert!(crate::tools::sandbox_windows::restore(&home).is_empty());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

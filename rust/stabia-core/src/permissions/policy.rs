@@ -87,6 +87,11 @@ impl PermissionPolicy {
         self
     }
 
+    /// The Windows sandbox runs commands in PowerShell, whatever was found at start.
+    fn reads_posix(&self) -> bool {
+        self.posix_shell && !(cfg!(windows) && crate::tools::sandbox::load().enabled)
+    }
+
     pub fn with_posix_shell(mut self, posix: bool) -> Self {
         self.posix_shell = posix;
         self
@@ -375,7 +380,7 @@ impl PermissionPolicy {
         }
         if request.kind == Shell
             && !request.unattended
-            && self.posix_shell
+            && self.reads_posix()
             && self.trusted()
             && command::is_read_only(request.what())
             && self.shell_stays_inside(request, true)
@@ -422,7 +427,7 @@ impl PermissionPolicy {
         if request.kind != PermissionKind::Shell {
             return true;
         }
-        self.posix_shell && !command::is_chain(request.what()) && self.shell_stays_inside(request, false)
+        self.reads_posix() && !command::is_chain(request.what()) && self.shell_stays_inside(request, false)
     }
 
     fn shell_stays_inside(&self, request: &PermissionRequest, reading: bool) -> bool {
