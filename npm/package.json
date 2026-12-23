@@ -1,0 +1,14 @@
+{
+  "name": "stabia",
+  "version": "0.1.2",
+  "description": "Stabia, a coding agent for the terminal, written in Rust, with Microsoft Agent 365 support.",
+  "keywords": ["ai", "agent", "coding", "llm", "cli", "agent365"],
+  "homepage": "https://github.com/francescopaolopassaro/Stabia#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/francescopaolopassaro/Stabia.git", "directory": "npm" },
+  "bugs": "https://github.com/francescopaolopassaro/Stabia/issues",
+  "license": "MIT",
+  "author": "Francesco Paolo Passaro",
+  "bin": { "stabia": "bin/stabia.js" },
+  "files": ["bin", "native"],
+  "engines": { "node": ">=18" }
+}
