@@ -2,7 +2,7 @@
 
 ## With npm or Cargo
 
-`npm install -g stabia` (Windows x64 and Linux x64 are in the package; macOS arm64 downloads the program from the
+`npm install -g @stabia/stabia` (Windows x64 and Linux x64 are in the package; macOS arm64 downloads the program from the
 GitHub release of the same version) or `cargo install stabia-ui --locked`. Update the same way:
 `npm update -g stabia`.
 

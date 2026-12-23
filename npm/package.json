@@ -1,5 +1,5 @@
 {
-  "name": "stabia",
+  "name": "@stabia/stabia",
   "version": "0.1.2",
   "description": "Stabia, a coding agent for the terminal, written in Rust, with Microsoft Agent 365 support.",
   "keywords": ["ai", "agent", "coding", "llm", "cli", "agent365"],

@@ -3,7 +3,7 @@
 A coding agent for the terminal, written in Rust, with Microsoft Agent 365 support.
 
 ```
-npm install -g stabia
+npm install -g @stabia/stabia
 stabia
 ```
 

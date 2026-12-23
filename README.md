@@ -103,15 +103,15 @@ off until you turn them on in Stabia.
 One command, on Windows, Linux and macOS (needs [Node.js](https://nodejs.org) 18 or later):
 
 ```sh
-npm install -g stabia
+npm install -g @stabia/stabia
 stabia
 ```
 
-| System | How `npm install -g stabia` gets the program |
+| System | How `npm install -g @stabia/stabia` gets the program |
 |---|---|
 | Windows x64 | in the package |
 | Linux x64 (glibc 2.31 or later) | in the package |
-| macOS, Apple silicon | downloaded at the first run from the GitHub release `v0.1.2`, once that is published |
+| macOS, Apple silicon | downloaded at the first run from the GitHub release `v0.1.2` |
 | Anything else | use Cargo |
 
 With Rust, from [crates.io](https://crates.io/crates/stabia-ui):
@@ -122,11 +122,11 @@ cargo install stabia-ui --locked
 
 From the sources: `git clone`, then `cargo install --path rust/stabia-ui --locked`.
 
-[![npm](https://img.shields.io/npm/v/stabia.svg)](https://www.npmjs.com/package/stabia)
+[![npm](https://img.shields.io/npm/v/%40stabia%2Fstabia.svg)](https://www.npmjs.com/package/@stabia/stabia)
 [![crates.io](https://img.shields.io/crates/v/stabia-ui.svg)](https://crates.io/crates/stabia-ui)
 
 Using the VS Code extension on Windows after an npm install? Set `stabia.path` to the `stabia-windows-x86_64.exe` in
-`%APPDATA%\npm\node_modules\stabia\native`: VS Code cannot start npm's `.cmd` shortcut.
+`%APPDATA%\npm\node_modules\@stabia\stabia\native`: VS Code cannot start npm's `.cmd` shortcut.
 
 ```text
 /freerouter                        connect a free provider
