@@ -3,6 +3,7 @@
 //! In:  prompt{text} · permission{id, allow} · answer{id, text} · interrupt · clear · quit
 //! Out: ready · text · thinking · tool · tool_result · notice · permission{id} · question{id}
 //!      · result · error
+//! `tool` and `permission` of a write carry `diff`: lines marked -, + or space, with their number.
 //!
 //! What would need an approval is asked to the program that started this one, which may allow it
 //! once: it cannot write lasting rules.
@@ -67,7 +68,7 @@ struct Remote(Arc<Waiting>);
 #[async_trait]
 impl Approver for Remote {
     async fn ask(&self, request: &PermissionRequest, _offer_trust: bool) -> PermissionChoice {
-        let line = json!({"type": "permission", "what": request.display, "command": request.subject});
+        let line = json!({"type": "permission", "kind": format!("{:?}", request.kind), "what": request.display, "command": request.subject, "diff": request.preview});
         match self.0.ask(line).await {
             Some(answer) if answer["allow"] == true => PermissionChoice::Once,
             _ => PermissionChoice::Deny,
@@ -90,8 +91,8 @@ impl AgentSink for Events {
         say(match event {
             AgentEvent::Text(text) => json!({"type": "text", "text": text}),
             AgentEvent::Thinking(text) => json!({"type": "thinking", "text": text}),
-            AgentEvent::ToolStarted { id, name, arguments, .. } => {
-                json!({"type": "tool", "call": id, "name": name, "arguments": arguments})
+            AgentEvent::ToolStarted { id, name, arguments, diff } => {
+                json!({"type": "tool", "call": id, "name": name, "arguments": arguments, "diff": diff})
             }
             AgentEvent::ToolFinished { id, name, ok, output } => {
                 json!({"type": "tool_result", "call": id, "name": name, "ok": ok, "output": output})

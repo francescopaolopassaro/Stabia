@@ -2,6 +2,11 @@
 const vscode = require('vscode');
 const cp = require('child_process');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+// Put in the page as it is, so the page loads nothing.
+const markdown = fs.readFileSync(path.join(__dirname, 'media', 'markdown.js'), 'utf8');
 
 /** The running agent and what it has said, kept while the view is closed. */
 class Agent {
@@ -107,8 +112,9 @@ class Chat {
   receive(message) {
     if (message.type === 'prompt' && message.text?.trim()) this.ask(message.text.trim());
     else if (message.type === 'permission' || message.type === 'answer') {
-      this.log.push({ type: 'settled', id: message.id });
-      this.agent?.send(message);
+      const { said, ...answer } = message;
+      this.log.push({ type: 'settled', id: message.id, said });
+      this.agent?.send(answer);
     } else if (message.type === 'interrupt') this.agent?.send({ type: 'interrupt' });
     else if (message.type === 'new') this.reset();
     else if (message.type === 'loaded') this.log.forEach((line) => this.view?.webview.postMessage(line));
@@ -140,6 +146,21 @@ function page(nonce) {
          font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); }
   #log { flex: 1; overflow-y: auto; padding: 8px 0; }
   .row { white-space: pre-wrap; word-break: break-word; margin: 0 0 8px; }
+  .md { white-space: normal; }
+  .md p, .md blockquote { white-space: pre-wrap; }
+  .md p, .md ul, .md ol, .md pre, .md table, .md blockquote { margin: 0 0 8px; }
+  .md h3, .md h4, .md h5, .md h6 { margin: 10px 0 6px; font-size: 1.05em; }
+  .md ul, .md ol { padding-left: 20px; } .md li.deeper { margin-left: 16px; }
+  .md code { font-family: var(--vscode-editor-font-family); background: var(--vscode-textCodeBlock-background); border-radius: 3px; padding: 0 3px; }
+  .md pre { background: var(--vscode-textCodeBlock-background); padding: 8px; overflow-x: auto; white-space: pre; }
+  .md pre code { background: none; padding: 0; }
+  .md blockquote { border-left: 3px solid var(--vscode-textBlockQuote-border); padding-left: 8px; }
+  .md table { border-collapse: collapse; display: block; overflow-x: auto; }
+  .md th, .md td { border: 1px solid var(--vscode-widget-border, gray); padding: 2px 6px; text-align: left; }
+  .diff { max-height: 320px; overflow: auto; margin: 6px 0 0; font-family: var(--vscode-editor-font-family); white-space: pre; }
+  .diff div { width: max-content; min-width: 100%; }
+  .diff .plus { background: var(--vscode-diffEditor-insertedTextBackground, rgba(0,160,0,.2)); }
+  .diff .minus { background: var(--vscode-diffEditor-removedTextBackground, rgba(200,0,0,.2)); }
   .you { border-left: 3px solid var(--vscode-focusBorder); padding-left: 8px; }
   .dim { opacity: .65; } .bad { color: var(--vscode-errorForeground); }
   .ask { border: 1px solid var(--vscode-focusBorder); border-radius: 4px; padding: 8px; }
@@ -157,6 +178,7 @@ function page(nonce) {
   const vscode = acquireVsCodeApi();
   const log = document.getElementById('log');
   const box = document.getElementById('box');
+  ${markdown}
   let open = null;   // the block streamed text goes into
   const tools = new Map(), asks = new Map();
 
@@ -170,8 +192,32 @@ function page(nonce) {
   }
   function stream(kind, text) {
     if (!open || open.dataset.kind !== kind) { open = add(kind === 'thinking' ? 'dim' : '', ''); open.dataset.kind = kind; }
-    open.textContent += text;
+    open.raw = (open.raw || '') + text;
+    if (kind === 'thinking') open.textContent = open.raw;
+    else draw(open);
     log.scrollTop = log.scrollHeight;
+  }
+  // Redrawn at most every 50 ms while it streams.
+  const waiting = new Set();
+  function draw(row) {
+    if (!waiting.size) setTimeout(() => {
+      const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+      waiting.forEach((r) => { r.classList.add('md'); r.replaceChildren(renderMarkdown(r.raw, document)); });
+      waiting.clear();
+      if (atEnd) log.scrollTop = log.scrollHeight;
+    }, 50);
+    waiting.add(row);
+  }
+  function diff(lines) {
+    const box = document.createElement('div');
+    box.className = 'diff';
+    for (const text of lines) {
+      const line = document.createElement('div');
+      line.className = text[0] === '+' ? 'plus' : text[0] === '-' ? 'minus' : 'dim';
+      line.textContent = text;
+      box.appendChild(line);
+    }
+    return box;
   }
   function button(row, label, act) {
     const b = document.createElement('button');
@@ -179,10 +225,11 @@ function page(nonce) {
     b.onclick = act;
     row.appendChild(b);
   }
-  function settle(id) {
+  function settle(id, said) {
     const row = asks.get(id);
     if (!row) return;
     row.querySelectorAll('button').forEach((b) => b.remove());
+    if (said) row.appendChild(document.createTextNode(said));
     asks.delete(id);
   }
 
@@ -198,24 +245,37 @@ function page(nonce) {
       const a = m.arguments || {};
       s.textContent = m.name + ' ' + String(a.command || a.path || a.file_path || a.pattern || '').slice(0, 120);
       const pre = document.createElement('pre');
-      d.append(s, pre);
+      d.append(s);
+      if (m.diff && m.diff.length) d.append(diff(m.diff));
+      d.append(pre);
       log.appendChild(d);
       tools.set(m.call, d);
     } else if (m.type === 'tool_result') {
       const d = tools.get(m.call);
       if (d) { d.querySelector('pre').textContent = m.output; if (!m.ok) d.classList.add('bad'); }
     } else if (m.type === 'permission') {
-      const row = add('ask', 'Stabia wants to: ' + m.what + (m.command ? '\\n' + m.command : '') + '\\n');
+      const command = m.command && m.command !== m.what ? '\\n' + m.command : '';
+      const verbs = { FileRead: 'read', FileWrite: 'write', Shell: 'run', Http: 'reach', Mcp: 'call' };
+      const row = add('ask', 'Stabia wants to ' + (verbs[m.kind] || 'use') + ': ' + m.what + command);
+      if (m.diff && m.diff.length) row.appendChild(diff(m.diff));
+      row.appendChild(document.createElement('br'));
       asks.set(m.id, row);
-      button(row, 'Allow once', () => { vscode.postMessage({ type: 'permission', id: m.id, allow: true }); settle(m.id); });
-      button(row, 'Refuse', () => { vscode.postMessage({ type: 'permission', id: m.id, allow: false }); settle(m.id); });
+      const decide = (allow) => {
+        const said = allow ? 'Allowed.' : 'Refused.';
+        vscode.postMessage({ type: 'permission', id: m.id, allow, said });
+        settle(m.id, said);
+      };
+      button(row, 'Allow once', () => decide(true));
+      button(row, 'Refuse', () => decide(false));
+      log.scrollTop = log.scrollHeight;
     } else if (m.type === 'question') {
       const row = add('ask', m.question + '\\n');
       asks.set(m.id, row);
       const reply = (text) => { vscode.postMessage({ type: 'answer', id: m.id, text }); settle(m.id); };
       (m.options || []).forEach((o) => button(row, o, () => reply(o)));
+      setTimeout(() => (log.scrollTop = log.scrollHeight));
       button(row, 'Answer with what I typed', () => { if (box.value.trim()) { reply(box.value.trim()); box.value = ''; } });
-    } else if (m.type === 'settled') settle(m.id);
+    } else if (m.type === 'settled') settle(m.id, m.said);
     else if (m.type === 'error' || m.type === 'ended') add('bad', m.message);
     else if (m.type === 'cleared') { log.textContent = ''; tools.clear(); asks.clear(); }
   });

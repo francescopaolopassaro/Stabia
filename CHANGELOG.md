@@ -2,7 +2,8 @@
 
 ## 0.1.2
 
-- A VS Code extension (`vscode-extension/`): chat, approvals and questions, the selection, over `stabia serve`.
+- A VS Code extension (`vscode-extension/`): chat with formatted answers, approvals with the
+  changes shown, questions, the selection, over `stabia serve` (its `tool` and `permission` lines now carry `diff`).
 - `stabia schedule` (and `/schedule`): tasks the system's scheduler runs with Stabia closed.
 - `/sandbox` works on Windows, without administrator rights: the command writes only in the project and the caches
   and cannot read the credential folders. Commands run in PowerShell there; the network is not restricted.

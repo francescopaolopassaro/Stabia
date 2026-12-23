@@ -4,6 +4,7 @@ A chat in the side bar that drives the [Stabia](https://github.com/francescopaol
 (`stabia serve`), with its providers, settings and memory.
 
 - Ask in the chat, or select code and choose **Stabia: Ask about the selection**.
+- Answers are formatted; a change to a file is shown line by line, before you answer.
 - What needs a permission is shown with **Allow once** and **Refuse**. The extension cannot write lasting rules.
 - Tool calls open to show their output. **Stop** interrupts, **New** starts a fresh conversation.
 - **Stabia: Open in a terminal** gives you the full terminal interface.
