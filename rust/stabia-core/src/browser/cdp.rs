@@ -297,7 +297,13 @@ impl Browser {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
                 let port = port.ok_or("the browser did not open its DevTools port")?;
-                (format!("http://127.0.0.1:{port}"), Some((child, profile)))
+                let endpoint = format!("http://127.0.0.1:{port}");
+                // On a busy machine a browser just started can be slow to answer on the port it announced.
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+                while get(&format!("{endpoint}/json/list")).await.is_err() && tokio::time::Instant::now() < deadline {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                (endpoint, Some((child, profile)))
             }
         };
         let link = connect(&endpoint, None).await?;
