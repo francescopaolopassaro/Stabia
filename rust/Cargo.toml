@@ -83,7 +83,7 @@ azure_core = { version = "0.21" }
 azure_identity = { version = "0.21" }
 
 # --- Re-export of core crate for workspace members ---
-stabia-core = { path = "stabia-core" }
+stabia-core = { path = "stabia-core", version = "0.1.2" }
 
 
 [profile.release]

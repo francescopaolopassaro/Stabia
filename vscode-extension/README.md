@@ -3,6 +3,10 @@
 A chat in the side bar that drives the [Stabia](https://github.com/francescopaolopassaro/Stabia) you have installed
 (`stabia serve`), with its providers, settings and memory.
 
+![Stabia renaming a variable in VS Code: question, permission, diff, the file changing](../docs/images/vscode.gif)
+
+![A change to a file, shown before you allow it](../docs/images/vscode.png)
+
 - Ask in the chat, or select code and choose **Stabia: Ask about the selection**.
 - Answers are formatted; a change to a file is shown line by line, before you answer.
 - What needs a permission is shown with **Allow once** and **Refuse**. The extension cannot write lasting rules.

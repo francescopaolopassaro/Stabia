@@ -7,6 +7,10 @@ edition.workspace = true
 repository.workspace = true
 authors.workspace = true
 license.workspace = true
+description = "Stabia, a coding agent for the terminal, with Microsoft Agent 365 support"
+readme = "README.md"
+keywords = ["ai", "agent", "coding", "llm", "cli"]
+categories = ["command-line-utilities", "development-tools"]
 
 [[bin]]
 name = "stabia"

@@ -8,6 +8,10 @@ edition.workspace = true
 repository.workspace = true
 authors.workspace = true
 license.workspace = true
+description = "Engine of the Stabia coding agent: agent loop, permissions, tools, providers, memory, privacy"
+readme = "README.md"
+keywords = ["ai", "agent", "coding", "llm", "cli"]
+categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
 # Async runtime

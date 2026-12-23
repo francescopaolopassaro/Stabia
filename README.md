@@ -294,6 +294,8 @@ commands run by the agent do not see it.
 
 Stabia in the side bar of VS Code, with the providers, settings and memory of your terminal.
 
+![Stabia renaming a variable in VS Code: question, permission, diff, the file changing](docs/images/vscode.gif)
+
 ![The Stabia panel in VS Code asking to write a file, with the changed lines in red and green](docs/images/vscode.png)
 
 - **See the change before it happens:** removed lines in red, added in green, then **Allow once** or **Refuse**.

@@ -6,6 +6,8 @@
   "publisher": "stabia",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/francescopaolopassaro/Stabia.git", "directory": "vscode-extension" },
+  "vsce": { "baseImagesUrl": "https://raw.githubusercontent.com/francescopaolopassaro/Stabia/main/vscode-extension/" },
+  "icon": "media/icon.png",
   "engines": { "vscode": "^1.90.0" },
   "categories": ["AI", "Chat"],
   "main": "./extension.js",

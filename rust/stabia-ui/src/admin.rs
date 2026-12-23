@@ -12,7 +12,17 @@ use crate::app::{App, Entry, Mode, Msg};
 use crate::settings::{self, Settings};
 
 const COLORS: &[&str] = &["yellow", "blue", "green", "red", "magenta", "cyan", "white"];
-const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
+const CHANGELOG: &str = include_str!("../CHANGELOG.md");
+
+/// The copy the published crate carries must be the project's own.
+#[cfg(test)]
+#[test]
+fn the_crate_carries_the_current_changelog() {
+    let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../CHANGELOG.md");
+    if let Ok(text) = std::fs::read_to_string(project) {
+        assert_eq!(text.replace('\r', ""), CHANGELOG.replace('\r', ""), "copy CHANGELOG.md into rust/stabia-ui");
+    }
+}
 
 /// The command and its line; `false` when it is not one of these.
 pub(crate) fn run(app: &mut App, command: &str, rest: &[&str], argument: &str) -> bool {
