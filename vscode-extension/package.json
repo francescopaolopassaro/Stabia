@@ -3,7 +3,7 @@
   "displayName": "Stabia",
   "description": "The Stabia coding agent in VS Code: chat, approvals and the selection, over `stabia serve`.",
   "version": "0.1.2",
-  "publisher": "stabia",
+  "publisher": "digitalsolutions-it",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/francescopaolopassaro/Stabia.git", "directory": "vscode-extension" },
   "vsce": { "baseImagesUrl": "https://raw.githubusercontent.com/francescopaolopassaro/Stabia/main/vscode-extension/" },
