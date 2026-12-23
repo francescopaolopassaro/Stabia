@@ -114,6 +114,12 @@ struct McpServer {
     command: Vec<String>,
     #[serde(default)]
     env: HashMap<String, String>,
+    /// The folder the program runs in.
+    #[serde(default)]
+    cwd: Option<String>,
+    /// Kept in the file and not started.
+    #[serde(default)]
+    disabled: bool,
     /// Or the address of a server over HTTP.
     #[serde(default)]
     url: Option<String>,
@@ -142,7 +148,10 @@ fn client(settings: McpServer, token: Option<String>) -> Result<McpClient, Strin
         if settings.command.is_empty() {
             return Err("it has neither a command nor a url".into());
         }
-        let transport = StdioTransport::new(settings.command).with_environment(settings.env.into_iter().map(|(k, v)| (k, expand(&v))).collect());
+        let mut transport = StdioTransport::new(settings.command).with_environment(settings.env.into_iter().map(|(k, v)| (k, expand(&v))).collect());
+        if let Some(folder) = settings.cwd {
+            transport = transport.with_working_directory(folder);
+        }
         return Ok(McpClient::new(Box::new(transport)));
     };
     let url = url::Url::parse(&address).map_err(|e| format!("bad url: {e}"))?;
@@ -287,7 +296,7 @@ pub(crate) async fn mcp_tools(file: &Path) -> (Vec<Box<dyn Tool>>, Vec<String>) 
         },
         Err(_) => return (tools, problems),
     };
-    for (server, settings) in config.servers {
+    for (server, settings) in config.servers.into_iter().filter(|(_, s)| !s.disabled) {
         // Signed in with `/mcp login`: the token is kept beside this file.
         let token = match (&settings.url, file.parent()) {
             (Some(address), Some(home)) => crate::mcp::oauth::token(home, &server, address).await,

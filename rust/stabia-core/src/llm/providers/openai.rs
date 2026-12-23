@@ -180,6 +180,80 @@ pub(crate) struct Accumulator {
     finish: Option<String>,
     usage: LlmUsage,
     completed_calls: usize,
+    inline: Inline,
+}
+
+const OPEN_THINK: &str = "<think>";
+const CLOSE_THINK: &str = "</think>";
+
+/// Reasoning some servers write into the answer itself: a `<think>` block the reply opens with.
+/// Tags further on are text, as when an answer is about them.
+#[derive(Default)]
+struct Inline {
+    held: String,
+    thinking: bool,
+    answering: bool,
+}
+
+impl Inline {
+    fn push(&mut self, piece: &str) -> Vec<LlmStreamChunk> {
+        if self.answering {
+            return vec![LlmStreamChunk::TextDelta(piece.to_string())];
+        }
+        self.held.push_str(piece);
+        let mut out = Vec::new();
+        if !self.thinking {
+            let start = self.held.trim_start();
+            if OPEN_THINK.starts_with(start) {
+                return out;
+            }
+            match start.strip_prefix(OPEN_THINK) {
+                Some(rest) => {
+                    self.held = rest.to_string();
+                    self.thinking = true;
+                }
+                None => {
+                    self.answering = true;
+                    out.push(LlmStreamChunk::TextDelta(std::mem::take(&mut self.held)));
+                    return out;
+                }
+            }
+        }
+        if let Some(end) = self.held.find(CLOSE_THINK) {
+            let answer = self.held[end + CLOSE_THINK.len()..].trim_start().to_string();
+            self.held.truncate(end);
+            out.extend(self.take_thinking(self.held.len()));
+            self.answering = true;
+            if !answer.is_empty() {
+                out.push(LlmStreamChunk::TextDelta(answer));
+            }
+        } else {
+            // What could be the start of the closing tag waits.
+            let cut = self
+                .held
+                .char_indices()
+                .map(|(at, _)| at)
+                .find(|&at| CLOSE_THINK.starts_with(&self.held[at..]))
+                .unwrap_or(self.held.len());
+            out.extend(self.take_thinking(cut));
+        }
+        out
+    }
+
+    fn take_thinking(&mut self, to: usize) -> Option<LlmStreamChunk> {
+        let thought: String = self.held.drain(..to).collect();
+        (!thought.is_empty()).then(|| LlmStreamChunk::ThinkingDelta(thought))
+    }
+
+    /// What was still waiting when the reply ended.
+    fn finish(&mut self) -> Option<LlmStreamChunk> {
+        let rest = std::mem::take(&mut self.held);
+        match (rest.is_empty(), self.thinking && !self.answering) {
+            (true, _) => None,
+            (false, true) => Some(LlmStreamChunk::ThinkingDelta(rest)),
+            (false, false) => Some(LlmStreamChunk::TextDelta(rest)),
+        }
+    }
 }
 
 impl Accumulator {
@@ -204,7 +278,7 @@ impl Accumulator {
             events.push(LlmStreamChunk::ThinkingDelta(t.to_string()));
         }
         if let Some(t) = delta["content"].as_str().filter(|t| !t.is_empty()) {
-            events.push(LlmStreamChunk::TextDelta(t.to_string()));
+            events.extend(self.inline.push(t));
         }
         for call in delta["tool_calls"].as_array().into_iter().flatten() {
             let partial = self.calls.entry(call["index"].as_u64().unwrap_or(0)).or_default();
@@ -262,7 +336,8 @@ impl Accumulator {
                 "the stream closed before the answer was complete".into(),
             ));
         };
-        let mut events = self.flush_calls();
+        let mut events: Vec<LlmStreamChunk> = self.inline.finish().into_iter().collect();
+        events.extend(self.flush_calls());
         // Some servers say "stop" on a turn that carried tool calls.
         let stop_reason = match StopReason::parse(&finish) {
             StopReason::EndTurn if self.completed_calls > 0 => StopReason::ToolUse,
@@ -373,5 +448,33 @@ mod tests {
     #[test]
     fn a_cut_stream_is_an_error() {
         assert!(Accumulator::default().finish().is_err());
+    }
+}
+
+#[cfg(test)]
+mod inline_tests {
+    use super::*;
+
+    fn split(pieces: &[&str]) -> (String, String) {
+        let mut inline = Inline::default();
+        let mut all: Vec<LlmStreamChunk> = pieces.iter().flat_map(|p| inline.push(p)).collect();
+        all.extend(inline.finish());
+        let (mut thought, mut said) = (String::new(), String::new());
+        for chunk in all {
+            match chunk {
+                LlmStreamChunk::ThinkingDelta(t) => thought.push_str(&t),
+                LlmStreamChunk::TextDelta(t) => said.push_str(&t),
+                _ => {}
+            }
+        }
+        (thought, said)
+    }
+
+    #[test]
+    fn inline_reasoning_is_told_apart_only_at_the_start() {
+        assert_eq!(split(&["<thi", "nk>why</th", "ink>\n\nyes"]), ("why".into(), "yes".into()));
+        assert_eq!(split(&["use the <think> tag"]), (String::new(), "use the <think> tag".into()));
+        assert_eq!(split(&["<", "p>"]), (String::new(), "<p>".into()));
+        assert_eq!(split(&["<think>cut"]), ("cut".into(), String::new()));
     }
 }

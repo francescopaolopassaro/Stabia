@@ -36,6 +36,8 @@ pub struct Found {
     /// The library as it is now.
     pub hash: String,
     pub approved: bool,
+    /// What the user set for it in `plugins-settings.json`, given to it at start.
+    pub settings: Value,
 }
 
 fn approvals(home: &Path) -> BTreeMap<String, String> {
@@ -49,6 +51,10 @@ pub fn find(home: &Path, extra: &[PathBuf]) -> Vec<Found> {
     folders.sort();
     folders.extend(extra.iter().cloned());
     let approved = approvals(home);
+    let settings: Value = std::fs::read_to_string(home.join("plugins-settings.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
     let mut found = Vec::new();
     for folder in folders {
         for file in std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()) {
@@ -59,7 +65,8 @@ pub fn find(home: &Path, extra: &[PathBuf]) -> Vec<Found> {
             let Ok(bytes) = std::fs::read(&library) else { continue };
             let hash: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
             let approved = approved.get(&library.display().to_string()) == Some(&hash);
-            found.push(Found { name: name.to_string(), library, hash, approved });
+            let own = settings[name].as_object().cloned().unwrap_or_default();
+            found.push(Found { name: name.to_string(), library, hash, approved, settings: own.into() });
         }
     }
     found
@@ -174,7 +181,7 @@ async fn launch(host: &Path, found: &Found, root: &Path, said: mpsc::UnboundedSe
         drop(child);
     });
     let process = Arc::new(Process { name: name.clone(), send, waiting, next: AtomicU64::new(0) });
-    let context = json!({"workingDirectory": root, "settings": {}, "hostContract": 4});
+    let context = json!({"workingDirectory": root, "settings": found.settings, "hostContract": 4});
     process.ask(json!({"kind": "start", "arguments": context}), STARTING).await?;
     let manifest = &first["manifest"];
     let list = |key: &str| manifest[key].as_array().cloned().unwrap_or_default();
@@ -317,5 +324,45 @@ impl Tool for PluginTool {
             job.mark_failed(result["errorMessage"].as_str().unwrap_or("the tool failed").to_string());
         }
         Ok(RunResult::Completed(job))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With `STABIA_BIN` (a built stabia) and `STABIA_PLUGIN` (the folder of the built example,
+    /// its library beside its `.plugin.json`):
+    /// `cargo test -p stabia-core plugin_end_to_end -- --ignored`
+    #[tokio::test]
+    #[ignore]
+    async fn plugin_end_to_end() {
+        let env = |name: &str| PathBuf::from(std::env::var(name).unwrap());
+        let (host, folder) = (env("STABIA_BIN"), env("STABIA_PLUGIN"));
+        let base = std::env::temp_dir().join(format!("stabia-plugin-{}", std::process::id()));
+        let (home, root) = (base.join("home"), base.join("root"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "one two\nthree\n").unwrap();
+        let found = find(&home, std::slice::from_ref(&folder));
+        assert!(!found[0].approved);
+        let (said, _saying) = mpsc::unbounded_channel();
+        let unapproved = NativePlugins::new(host.clone(), root.clone(), found.clone(), said.clone());
+        let (tools, problems) = unapproved.tools().await;
+        assert!(tools.is_empty() && problems[0].contains("approve"), "{problems:?}");
+
+        let allowed = found.into_iter().map(|f| Found { approved: true, ..f }).collect();
+        let plugins = NativePlugins::new(host, root.clone(), allowed, said);
+        let (tools, problems) = plugins.tools().await;
+        assert!(problems.is_empty() && tools.len() == 1, "{problems:?}");
+        assert!(plugins.requests("wordcount", &json!({"file": "a.txt"})).await.unwrap().is_empty());
+        let asked = plugins.requests("wordcount", &json!({"file": "../a.txt"})).await.unwrap();
+        assert_eq!(asked.len(), 1);
+        assert!(plugins.requests("file_read", &json!({})).await.is_none());
+        let done = tools[0].execute(&json!({"file": "a.txt"}), &ExecContext::new(root.clone())).await.unwrap();
+        let RunResult::Completed(job) = done;
+        assert_eq!(job.output.as_deref(), Some("a.txt: 2 lines, 3 words"));
+        assert_eq!(plugins.command("count", "a.txt").await.unwrap().unwrap(), "a.txt: 2 lines, 3 words");
+        let _ = std::fs::remove_dir_all(base);
     }
 }

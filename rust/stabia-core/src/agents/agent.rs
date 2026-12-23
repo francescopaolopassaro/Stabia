@@ -56,6 +56,8 @@ pub(super) mod revival;
 mod isolated;
 #[path = "hooked.rs"]
 mod hooked;
+#[path = "orchestrate.rs"]
+mod orchestrate;
 
 /// A saved provider by name, for the hooks that name one.
 pub type ModelByName = Arc<dyn Fn(&str) -> Option<Arc<dyn LlmProvider>> + Send + Sync>;
@@ -64,6 +66,7 @@ const TODO: &str = "todo_write";
 const ASK: &str = "ask_user";
 const LEAVE_PLAN: &str = "exit_plan_mode";
 const TASK: &str = "task";
+const WORKFLOW: &str = "workflow";
 const TEAM_CREATE: &str = "team_create";
 const TEAM_TASK: &str = "team_task";
 const TEAM_DELETE: &str = "team_delete";
@@ -351,6 +354,14 @@ fn boxed_send(
     cancel: CancellationToken,
 ) -> Pin<Box<dyn Future<Output = Result<SendResult, ProviderError>> + Send + '_>> {
     Box::pin(agent.send(prompt, cancel))
+}
+
+/// Whether the provider's refusal is about the pictures sent.
+fn refuses_images(error: &ProviderError) -> bool {
+    let said = error.to_string().to_lowercase();
+    !matches!(error, ProviderError::Cancelled)
+        && ["image", "vision", "multimodal", "multi-modal"].iter().any(|w| said.contains(w))
+        && ["support", "invalid", "not allowed", "cannot", "unable"].iter().any(|w| said.contains(w))
 }
 
 fn deferrable(name: &str) -> bool {
@@ -908,6 +919,7 @@ impl Agent {
             ));
         }
         if self.delegates {
+            definitions.push(orchestrate::definition());
             definitions.push(own_definition(
                 TEAM_CREATE,
                 "Start a team for a job too big for one agent: a fresh task board, seeded with tasks=\"first;second\". \
@@ -1143,7 +1155,18 @@ impl Agent {
         }
         self.messages.push(message);
         self.advise_plan().await;
-        let result = self.work(cancel).await;
+        let mut result = self.work(cancel.clone()).await;
+        // A model that cannot see would refuse every request from here on: the pictures are taken out.
+        if result.as_ref().err().is_some_and(refuses_images) {
+            let mut taken = false;
+            for message in &mut self.messages {
+                taken |= !std::mem::take(&mut message.images).is_empty();
+            }
+            if taken {
+                self.sink.event(AgentEvent::Notice("this model cannot see images: going on without them".into()));
+                result = self.work(cancel).await;
+            }
+        }
         if let Err(e) = result.as_ref() {
             if self.delegates && !matches!(e, ProviderError::Cancelled) {
                 self.hook("StopFailure", None, serde_json::json!({"error": e.to_string()})).await;
@@ -1592,6 +1615,10 @@ impl Agent {
         if call.name == TASK && self.delegates {
             return self.run_task(&call.arguments).await;
         }
+        if call.name == WORKFLOW && self.delegates {
+            // Boxed: its steps are agents, which run tools in turn.
+            return Box::pin(self.workflow(&call.arguments)).await;
+        }
         if self.all_tools && call.name == TOOL_SEARCH {
             return self.search_tools(&call.arguments);
         }
@@ -1624,6 +1651,8 @@ impl Agent {
         }
         let mut args = call.arguments.clone();
         let extra = self.all_tools && crate::tools::is_extra(&call.name);
+        // The name only: arguments can hold secrets.
+        tracing::debug!(target: "stabia::tools", "tool {}", call.name);
         let mut requests = self.policy.requests_for(&call.name, &mut args);
         if let Some(native) = &self.native {
             // The plugin's manifest, and its gate, say what a call of its own tool asks.

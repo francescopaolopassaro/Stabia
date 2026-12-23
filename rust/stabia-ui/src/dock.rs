@@ -18,7 +18,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use stabia_core::compressor::squeeze::CodeMode;
 use stabia_core::permissions::{EditMode, PermissionKind, TrustState};
 
-use crate::app::{Action, App};
+use crate::app::{Action, App, Out};
 use crate::commands::mode_name;
 use crate::view::{clean, style, BLUE, GREEN, MUTED, RED, SKY, YELLOW};
 
@@ -627,7 +627,7 @@ fn fill(page: &mut Page, app: &App) {
                     JobState::Finished(_) => ("☒", GREEN),
                     _ => ("✗", MUTED),
                 };
-                page.marked(mark, color, &format!("{} · {}", job.name, job.description));
+                page.button(mark, color, &format!("{} · {}", job.name, job.description), Action::Output(Out::Agent(job.id)));
                 if job.state == JobState::Running {
                     if let Some(step) = job.steps.last() {
                         page.note(step);
@@ -727,8 +727,7 @@ fn fill(page: &mut Page, app: &App) {
             let names = app.settings.providers.keys().cloned().chain(["free-router".to_string()]);
             for name in names {
                 let model = app.settings.providers.get(&name).map_or("free providers", |p| p.model.as_str()).to_string();
-                let on = app.settings.providers.get(&name).is_some_and(|p| p.model == app.model)
-                    || (name == "free-router" && app.provider_name.contains("Router"));
+                let on = app.provider_id == name;
                 let (mark, color) = if on { ("◉", GREEN) } else { ("◆", YELLOW) };
                 page.button(mark, color, &name.clone(), Action::Model(name));
                 page.note(&format!("  {model}"));
@@ -747,6 +746,10 @@ fn fill(page: &mut Page, app: &App) {
             page.head("System");
             for (k, v) in &readings.system {
                 page.pair(k, v.clone(), Color::Reset);
+            }
+            for (id, command, ended, _) in app.shells.list().into_iter().rev().take(6) {
+                let (mark, color) = if ended.is_none() { ("▶", YELLOW) } else { ("☒", GREEN) };
+                page.button(mark, color, &command, Action::Output(Out::Command(id)));
             }
             page.gap();
             page.head("Memory in use");

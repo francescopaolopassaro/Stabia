@@ -2,6 +2,21 @@
 
 ## 0.11
 
+- Pictures in the terminal (`/open`, Files, thumbnails of `@` mentions); large ones are scaled down, and a model
+  that cannot see gets the request without them.
+- `/export` has a window; the whole conversation includes what compaction removed, kept encrypted.
+- Plugins install from a zip and take settings from `plugins-settings.json`.
+- Inline `<think>` reasoning is separated for OpenAI-compatible servers too. `cleanupPeriodDays` and
+  `disableAllHooks` settings. Sandboxed commands get no secret variables.
+- Fixed: the sandbox did not hide `~/.docker/config.json`.
+- Orchestration: the `workflow` tool and `/orchestrate` run steps that depend on one another in parallel, each
+  with its own agent type and model, hand results on, and check them with a reviewer that can send them back.
+- `/config`: a settings window with tabs. Choosing Free Router switches to it; after setting up a key Stabia asks.
+- On leaving, the command that resumes each conversation is printed. Esc twice rewinds the last turn's files.
+  Quitting with work running says what would be lost. Sessions are recorded in `logs/sessions.log`.
+- `stabia mcp`: `-e`, `--cwd`, `-H`, `enable`, `disable`.
+- Native plugins: a shared library with its own tools and commands, in a process of its own, run only after
+  `/plugins approve`. `Plugin_Example/` is a template with its guide.
 - `/git` is a panel: changes, history with its graph, branches, stashes, tags, remotes, conflicts resolved
   block by block, git flow.
 - `/edit`: the project tree, files in tabs and an editor that follows what changes on disk. Docks for Git,

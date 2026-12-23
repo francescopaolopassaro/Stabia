@@ -4,7 +4,10 @@ use std::path::Path;
 
 use super::ImageData;
 
-const MOST_BYTES: u64 = 5 * 1024 * 1024;
+/// What is sent: providers refuse larger, and scale down longer sides themselves.
+const MOST_BYTES: usize = 5 * 1024 * 1024 / 4 * 3;
+const MOST_EDGE: u32 = 1568;
+const MOST_FILE: u64 = 50 * 1024 * 1024;
 const MOST_IMAGES: usize = 8;
 
 fn media_type(path: &str) -> Option<&'static str> {
@@ -40,6 +43,40 @@ fn mentions(prompt: &str) -> Vec<String> {
 }
 
 /// The images the prompt names that exist, and why a named one was left out.
+/// The picture files the prompt names that exist.
+pub fn paths_named_in(prompt: &str, root: &Path) -> Vec<std::path::PathBuf> {
+    mentions(prompt).into_iter().filter(|p| media_type(p).is_some()).map(|p| root.join(p)).filter(|p| p.is_file()).take(MOST_IMAGES).collect()
+}
+
+/// The bytes to send: the file's own when they are small enough, else scaled down.
+fn fitted(data: Vec<u8>, media_type: &'static str) -> Result<ImageData, String> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(&data)).with_guessed_format().map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(512 * 1024 * 1024);
+    reader.limits(limits);
+    let size = image::ImageReader::new(std::io::Cursor::new(&data)).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok());
+    let small = data.len() <= MOST_BYTES && size.is_none_or(|(w, h)| w.max(h) <= MOST_EDGE);
+    if small {
+        return Ok(ImageData { media_type: media_type.into(), data });
+    }
+    let mut picture = reader.decode().map_err(|e| e.to_string())?;
+    let mut edge = MOST_EDGE;
+    loop {
+        if picture.width().max(picture.height()) > edge {
+            picture = picture.resize(edge, edge, image::imageops::FilterType::Triangle);
+        }
+        let mut out = std::io::Cursor::new(Vec::new());
+        picture.write_to(&mut out, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+        if out.get_ref().len() <= MOST_BYTES {
+            return Ok(ImageData { media_type: "image/png".into(), data: out.into_inner() });
+        }
+        if edge <= 256 {
+            return Err("it cannot be made small enough".into());
+        }
+        edge = edge * 3 / 4;
+    }
+}
+
 pub fn named_in(prompt: &str, root: &Path) -> (Vec<ImageData>, Vec<String>) {
     let mut images = Vec::new();
     let mut problems = Vec::new();
@@ -47,13 +84,13 @@ pub fn named_in(prompt: &str, root: &Path) -> (Vec<ImageData>, Vec<String>) {
         let Some(media_type) = media_type(&path) else { continue };
         let file = root.join(&path);
         let Ok(meta) = std::fs::metadata(&file) else { continue };
-        if meta.len() > MOST_BYTES {
-            problems.push(format!("{path}: larger than 5 MB, not attached"));
+        if meta.len() > MOST_FILE {
+            problems.push(format!("{path}: larger than 50 MB, not attached"));
         } else if images.len() == MOST_IMAGES {
             problems.push(format!("{path}: only {MOST_IMAGES} images go with a message"));
         } else {
-            match std::fs::read(&file) {
-                Ok(data) => images.push(ImageData { media_type: media_type.into(), data }),
+            match std::fs::read(&file).map_err(|e| e.to_string()).and_then(|data| fitted(data, media_type)) {
+                Ok(image) => images.push(image),
                 Err(e) => problems.push(format!("{path}: {e}")),
             }
         }

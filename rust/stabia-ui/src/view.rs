@@ -630,6 +630,7 @@ fn composer(frame: &mut Frame, app: &App, area: Rect) {
         Mode::Field { left, .. } if left.is_empty() => " Free Router · key ",
         Mode::Field { .. } => " Free Router · setting ",
         Mode::Key(_) => " provider key ",
+        Mode::UseRouter => " Use Free Router? · Enter or y: yes · n: no ",
     };
     let border = match (&app.mode, app.policy.edits()) {
         (Mode::Chat, EditMode::AlwaysAsk) => MUTED,
@@ -737,10 +738,34 @@ fn interface(frame: &mut Frame, app: &mut App, with_avatar: bool) {
     frame.render_widget(Paragraph::new(working(app)), status);
     composer(frame, app, input);
     footer(frame, app, foot);
+    thumbnails(frame, app, main, input.y);
     menu(frame, app, main, input.y);
     question(frame, app, main, input.y);
     keys_bar(frame, app, Rect::new(full.x, full.bottom().saturating_sub(1), full.width, 1).intersection(full));
     approval(frame, app, main, input.y);
+}
+
+/// The pictures the prompt names, small, above the line being written.
+fn thumbnails(frame: &mut Frame, app: &App, main: Rect, above: u16) {
+    thread_local! {
+        static READ: std::cell::RefCell<std::collections::HashMap<std::path::PathBuf, Option<std::sync::Arc<image::RgbaImage>>>> = Default::default();
+    }
+    const TALL: u16 = 6;
+    const WIDE: u16 = 18;
+    if !app.input.text.contains('@') || above < main.y + TALL + 4 {
+        return;
+    }
+    let named = stabia_core::llm::images::paths_named_in(&app.input.text, app.policy.root());
+    let fit = usize::from(main.width / WIDE);
+    for (i, path) in named.into_iter().take(fit).enumerate() {
+        let picture = READ.with_borrow_mut(|read| {
+            read.entry(path.clone()).or_insert_with(|| crate::picture::view(&path).and_then(|v| v.picture)).clone()
+        });
+        let Some(picture) = picture else { continue };
+        let area = Rect::new(main.x + i as u16 * WIDE, above - TALL, WIDE - 1, TALL);
+        frame.render_widget(ratatui::widgets::Clear, area);
+        crate::picture::draw(frame.buffer_mut(), area, &picture);
+    }
 }
 
 /// A file over everything, with its line numbers.
@@ -761,7 +786,11 @@ fn viewing(frame: &mut Frame, viewer: &crate::parity::Viewer) {
         .title(format!(" {} ", viewer.title))
         .title_bottom(" ↑↓ PgUp PgDn · Esc closes ");
     frame.render_widget(Clear, area);
+    let inside = block.inner(area);
     frame.render_widget(Paragraph::new(text).block(block), area);
+    if let Some(picture) = &viewer.picture {
+        crate::picture::draw(frame.buffer_mut(), inside, picture);
+    }
 }
 
 pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
@@ -774,9 +803,6 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         }
         None => interface(frame, app, true),
     }
-    if let Some(viewer) = &app.viewer {
-        viewing(frame, viewer);
-    }
     if let Some(panel) = app.git.as_mut() {
         let area = frame.area();
         crate::git::draw(frame, panel, area);
@@ -784,6 +810,13 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     if app.files.shown {
         let area = frame.area();
         crate::files::draw(frame, &mut app.files, area);
+    }
+    if let Some((panel, since)) = &app.config_panel {
+        let rows = crate::config_panel::rows(app, panel.tab);
+        crate::config_panel::draw(frame, panel, &rows, app.config_said(*since));
+    }
+    if let Some(viewer) = &app.viewer {
+        viewing(frame, viewer);
     }
     if let Some(panel) = &app.router_panel {
         panel.draw(frame, &app.router);

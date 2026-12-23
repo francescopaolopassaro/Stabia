@@ -123,6 +123,8 @@ pub(crate) enum Mode {
     Field { provider: String, left: Vec<String>, settings: Vec<(String, String)> },
     /// The key of this saved provider.
     Key(String),
+    /// The Free Router has a key that works: whether to answer with it.
+    UseRouter,
 }
 
 impl Mode {
@@ -131,9 +133,17 @@ impl Mode {
     }
 }
 
+/// Whose output.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum Out {
+    Agent(usize),
+    Command(usize),
+}
+
 /// What a click or Enter on a button does.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) enum Action {
+    Output(Out),
     Dock(Tab),
     Chat(usize),
     Key(u8),
@@ -583,6 +593,8 @@ pub(crate) struct App {
     pub git: Option<crate::git::Panel>,
     /// The Free Router's keys, over everything; Esc closes it.
     pub router_panel: Option<crate::router_panel::RouterPanel>,
+    /// `/config`, and how much was said before its last command.
+    pub config_panel: Option<(crate::config_panel::ConfigPanel, usize)>,
     pub status_command: crate::status::StatusCommand,
     /// A wizard or `/freerouter` task is running.
     pub working: bool,
@@ -599,6 +611,7 @@ pub(crate) struct App {
     /// The input for which the paths were dismissed with Esc.
     no_paths: Option<String>,
     quit_armed: Option<Instant>,
+    rewind_armed: Option<Instant>,
 }
 
 impl Deref for App {
@@ -1093,6 +1106,7 @@ impl App {
             return;
         }
         self.stop();
+        self.log_session("close");
         self.chats.remove(self.active);
         self.active = self.active.min(self.chats.len() - 1);
     }
@@ -1109,6 +1123,16 @@ impl App {
         let text = text.into();
         self.stats.log(&text);
         self.push(Entry::Error(text));
+    }
+
+    /// What quitting now would stop, in every tab; empty when nothing runs.
+    fn still_running(&self) -> String {
+        let commands: usize = self.chats.iter().map(|c| c.shells.running()).sum();
+        let agents: usize = self.chats.iter().map(|c| c.jobs.running()).sum();
+        if commands + agents == 0 {
+            return String::new();
+        }
+        format!("Still running: {agents} background agent(s), {commands} command(s). Quitting stops them. ")
     }
 
     pub fn busy(&self) -> bool {
@@ -1198,6 +1222,9 @@ impl App {
         };
         match store.save(chat.session.as_deref(), &self.root, &chat.title, agent.messages()) {
             Ok(id) => {
+                if let (false, true, Some(new)) = (cfg!(test), chat.session.is_none(), &id) {
+                    crate::parity::session_log(&settings::home(), "open", new, &self.root, &chat.model);
+                }
                 chat.session = id;
                 if let (false, Some(session)) = (cfg!(test), &chat.session) {
                     crate::parity::mark(&settings::home(), session, chat.color);
@@ -1208,7 +1235,15 @@ impl App {
     }
 
     /// What is said from here on is saved apart from the conversation resumed.
+    /// Records what happens to the session of the tab in front, when it is saved.
+    pub fn log_session(&self, what: &str) {
+        if let (false, Some(session)) = (cfg!(test), &self.session) {
+            crate::parity::session_log(&settings::home(), what, session, &self.root, &self.model);
+        }
+    }
+
     pub fn fork_session(&mut self) {
+        self.log_session("fork");
         self.session = None;
         self.info("Forked: the original conversation stays as it was.");
     }
@@ -1232,6 +1267,7 @@ impl App {
                 if !cfg!(test) {
                     self.color = crate::parity::marked(&settings::home(), session);
                 }
+                self.log_session("resume");
                 self.info(if mine {
                     "Conversation resumed."
                 } else {
@@ -1350,6 +1386,10 @@ impl App {
             Msg::Finished(mode) => {
                 self.working = false;
                 self.mode = mode;
+                if self.mode == Mode::UseRouter {
+                    let now = format!("{} · {}", self.provider_name, self.model);
+                    self.info(format!("Answer with Free Router now, instead of {now}? Enter or y: yes · n: no"));
+                }
             }
         }
     }
@@ -1528,6 +1568,10 @@ impl App {
                 self.compact("");
                 None
             }
+            Action::Output(of) => {
+                self.viewer = self.output_of(&of);
+                None
+            }
             Action::Model(name) => {
                 commands::run(self, &format!("/model {name}"));
                 None
@@ -1606,6 +1650,17 @@ impl App {
         if let crate::files::Outcome::Mention(mention) = self.files.key(key) {
             self.input.insert(&mention);
         }
+        self.show_picture();
+    }
+
+    /// A picture chosen in the files panel.
+    fn show_picture(&mut self) {
+        if let Some(path) = self.files.picture.take() {
+            match crate::picture::view(&path) {
+                Some(viewer) => self.viewer = Some(viewer),
+                None => self.error(format!("cannot show {}", path.display())),
+            }
+        }
     }
 
     pub fn read_git(&mut self) {
@@ -1613,6 +1668,97 @@ impl App {
     }
 
     /// The git panel over the conversation, read from the folder of the tab in front.
+    /// The user chose the Free Router: the tab in front answers with it, and says so.
+    pub fn select_router(&mut self) {
+        if self.provider_id == "free-router" {
+            return;
+        }
+        let from = format!("{} · {}", self.provider_name, self.model);
+        match self.switch_model("free-router", None, None) {
+            Ok(()) => self.info(format!("Now answering with Free Router instead of {from}. /model goes back.")),
+            Err(e) => self.error(e),
+        }
+    }
+
+    /// What a background agent did, or a command wrote.
+    fn output_of(&self, of: &Out) -> Option<crate::parity::Viewer> {
+        use stabia_core::agents::background::JobState;
+        let (title, lines) = match of {
+            Out::Agent(id) => {
+                let job = self.jobs.list().into_iter().find(|j| j.id == *id)?;
+                let mut lines: Vec<String> = job.steps.iter().map(|s| format!("  · {s}")).collect();
+                lines.push(String::new());
+                match &job.state {
+                    JobState::Running => lines.push("still working".into()),
+                    JobState::Finished(said) | JobState::Failed(said) => lines.extend(said.lines().map(str::to_string)),
+                    _ => lines.push("stopped".into()),
+                }
+                (format!("{} · {}", job.name, job.description), lines)
+            }
+            Out::Command(id) => {
+                let (_, command, ended, mut lines) = self.shells.list().into_iter().find(|c| c.0 == *id)?;
+                lines.push(ended.unwrap_or_else(|| "still running".into()));
+                (command, lines)
+            }
+        };
+        let scroll = lines.len().saturating_sub(1).min(lines.len().saturating_sub(20));
+        Some(crate::parity::Viewer { title, lines, scroll, picture: None })
+    }
+
+    pub fn open_export(&mut self) {
+        self.open_config();
+        if let Some((panel, _)) = self.config_panel.as_mut() {
+            panel.export = true;
+        }
+    }
+
+    pub fn open_config(&mut self) {
+        self.dock_shown = false;
+        self.dock_focus = false;
+        self.config_panel = Some((Default::default(), self.entries.len()));
+    }
+
+    /// What the last command of the settings window answered.
+    pub fn config_said(&self, since: usize) -> &str {
+        match self.entries.get(since..).and_then(<[Entry]>::last) {
+            Some(Entry::Info(text) | Entry::Error(text)) => text,
+            _ => "",
+        }
+    }
+
+    fn config_key(&mut self, key: KeyEvent) {
+        use crate::config_panel::{rows, Act, Outcome};
+        let Some((mut panel, since)) = self.config_panel.take() else { return };
+        let export = panel.export;
+        let now = {
+            self.config_panel = Some((Default::default(), since));
+            if let Some((shown, _)) = self.config_panel.as_mut() {
+                shown.export = export;
+            }
+            let now = rows(self, panel.tab);
+            self.config_panel = None;
+            now
+        };
+        match panel.key(key, &now) {
+            Outcome::Close => {}
+            Outcome::Stay => self.config_panel = Some((panel, since)),
+            Outcome::Act(Act::Run(command)) => {
+                let said = self.entries.len();
+                // Commands that open a window of their own take this one's place.
+                self.config_panel = Some((panel, said));
+                crate::commands::run(self, &command);
+                if export || self.router_panel.is_some() || self.git.is_some() {
+                    self.config_panel = None;
+                }
+            }
+            Outcome::Act(Act::Type(command)) => {
+                self.input.take(false);
+                self.input.text = command;
+                self.input.cursor = self.input.text.len();
+            }
+        }
+    }
+
     pub fn open_git(&mut self) {
         self.dock_shown = false;
         self.dock_focus = false;
@@ -1647,11 +1793,12 @@ impl App {
     }
 
     fn click(&mut self, mouse: MouseEvent) {
-        if let (Some(panel), true) = (self.git.as_mut(), self.asks.is_empty() && self.intro.is_none()) {
+        if let (Some(panel), true) = (self.git.as_mut(), self.asks.is_empty() && self.intro.is_none() && self.viewer.is_none()) {
             return panel.mouse(mouse);
         }
-        if self.files.shown && self.asks.is_empty() && self.intro.is_none() {
-            return self.files.mouse(mouse);
+        if self.files.shown && self.asks.is_empty() && self.intro.is_none() && self.viewer.is_none() {
+            self.files.mouse(mouse);
+            return self.show_picture();
         }
         match mouse.kind {
             MouseEventKind::ScrollUp => self.scroll += 3,
@@ -1820,10 +1967,12 @@ impl App {
             if self.cancel.is_some() {
                 self.stop();
             } else if self.quit_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                self.log_session("close");
                 self.quit = true;
             } else {
                 self.quit_armed = Some(Instant::now());
-                self.info("Press Ctrl+C again to quit.");
+                let lost = self.still_running();
+                self.info(format!("{lost}Press Ctrl+C again to quit."));
             }
             return;
         }
@@ -1909,10 +2058,33 @@ impl App {
                 _ => {}
             }
         }
+        if let Some(viewer) = self.viewer.as_mut() {
+            let last = viewer.lines.len().saturating_sub(1);
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.viewer = None,
+                KeyCode::Up => viewer.scroll = viewer.scroll.saturating_sub(1),
+                KeyCode::Down => viewer.scroll = (viewer.scroll + 1).min(last),
+                KeyCode::PageUp => viewer.scroll = viewer.scroll.saturating_sub(20),
+                KeyCode::PageDown => viewer.scroll = (viewer.scroll + 20).min(last),
+                KeyCode::Home => viewer.scroll = 0,
+                KeyCode::End => viewer.scroll = last,
+                _ => {}
+            }
+            return;
+        }
+        if self.config_panel.is_some() {
+            return self.config_key(key);
+        }
         if let Some(panel) = self.router_panel.as_mut() {
             use crate::router_panel::Outcome;
+            let was_on = self.router.enabled();
             match panel.key(key.code, &self.router) {
-                Outcome::Stay => {}
+                // Turned on from the panel: that is choosing it.
+                Outcome::Stay => {
+                    if !was_on && self.router.enabled() {
+                        self.select_router();
+                    }
+                }
                 Outcome::Close => self.router_panel = None,
                 Outcome::Run(command) => {
                     self.router_panel = None;
@@ -1927,20 +2099,6 @@ impl App {
         }
         if self.files.shown {
             return self.files_key(key);
-        }
-        if let Some(viewer) = self.viewer.as_mut() {
-            let last = viewer.lines.len().saturating_sub(1);
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => self.viewer = None,
-                KeyCode::Up => viewer.scroll = viewer.scroll.saturating_sub(1),
-                KeyCode::Down => viewer.scroll = (viewer.scroll + 1).min(last),
-                KeyCode::PageUp => viewer.scroll = viewer.scroll.saturating_sub(20),
-                KeyCode::PageDown => viewer.scroll = (viewer.scroll + 20).min(last),
-                KeyCode::Home => viewer.scroll = 0,
-                KeyCode::End => viewer.scroll = last,
-                _ => {}
-            }
-            return;
         }
         let before = self.input.text.clone();
         // Esc still stops a running turn.
@@ -1959,6 +2117,15 @@ impl App {
                 self.info("Setup left.");
             }
             KeyCode::Esc if self.dock_shown && !self.working => self.dock_shown = false,
+            // Twice on an empty prompt: the last turn's file changes are taken back.
+            KeyCode::Esc if !self.working && self.mode == Mode::Chat && self.input.text.is_empty() => {
+                if self.rewind_armed.take().is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                    commands::run(self, "/rewind");
+                } else {
+                    self.rewind_armed = Some(Instant::now());
+                    self.info("Press Esc again to take back the last turn's file changes.");
+                }
+            }
             KeyCode::Esc => self.stop(),
             KeyCode::Char('b') if key.modifiers.contains(KeyModifiers::CONTROL) && self.working => {
                 self.release.notify_waiters();
@@ -2053,6 +2220,7 @@ impl App {
             git_summary: None,
             files: Default::default(),
             router_panel: None,
+            config_panel: None,
             status_command: Default::default(),
             working: false,
             started: Instant::now(),
@@ -2064,10 +2232,20 @@ impl App {
             found_paths: Default::default(),
             no_paths: None,
             quit_armed: None,
+            rewind_armed: None,
         };
         let first = app.chat(&chosen, provider);
         app.chats.push(first);
         app.apply_roles();
+        if let (false, Some(days), Some(store)) = (cfg!(test), app.settings.cleanup_period_days, &app.sessions) {
+            store.forget_older(days);
+        }
+        if !cfg!(test) && options.resume.is_none() && !options.resume_last {
+            let here = app.sessions.as_ref().and_then(|s| s.list(&app.root).ok()).map_or(0, |found| found.len());
+            if here > 0 {
+                app.info(format!("{here} earlier conversation(s) in this folder: /sessions shows them, stabia -c takes up the last."));
+            }
+        }
         if let Some(id) = &options.resume {
             app.resume(id);
             if options.fork {
@@ -2221,6 +2399,16 @@ pub async fn run(options: Options) -> anyhow::Result<()> {
     updates.abort();
     let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
+    // What to type to take the conversations up again, left in the terminal.
+    for (at, chat) in app.chats.iter().enumerate() {
+        if let Some(session) = &chat.session {
+            if at == 0 {
+                println!("\nTo take up where you left off, from {}:", app.root.display());
+            }
+            let title = if chat.title.is_empty() { String::new() } else { format!("  # {}", chat.title) };
+            println!("  stabia --resume {session}{title}");
+        }
+    }
     result
 }
 
@@ -2233,6 +2421,34 @@ mod tests {
     fn app() -> (App, mpsc::UnboundedReceiver<Msg>) {
         let options = Options { provider: Some("free-router".into()), ..Default::default() };
         App::new(&options).unwrap()
+    }
+
+    #[tokio::test]
+    async fn choosing_the_free_router_changes_the_name_on_screen() {
+        let (mut app, _rx) = app();
+        app.provider_id = "ollama".into();
+        app.provider_name = "Somewhere Cloud".into();
+        app.model = "big-model".into();
+        assert!(screen(&mut app, 120, 30).contains("Somewhere Cloud"));
+        commands::run(&mut app, "/model free-router");
+        assert_eq!(app.provider_id, "free-router");
+        app.entries.clear();
+        let shown = screen(&mut app, 120, 30);
+        assert!(shown.contains("Free Router") && !shown.contains("Somewhere Cloud"), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn after_setting_up_the_free_router_the_user_is_asked() {
+        for (answer, expected) in [("", "free-router"), ("s", "free-router"), ("n", "ollama")] {
+            let (mut app, _rx) = app();
+            app.provider_id = "ollama".into();
+            app.message(Msg::Finished(Mode::UseRouter));
+            // Nothing changes before the answer.
+            assert_eq!((app.provider_id.as_str(), &app.mode), ("ollama", &Mode::UseRouter));
+            commands::wizard_answer(&mut app, answer.into());
+            assert_eq!(app.provider_id, expected, "answer {answer:?}");
+            assert_eq!(app.mode, Mode::Chat);
+        }
     }
 
     fn screen(app: &mut App, width: u16, height: u16) -> String {

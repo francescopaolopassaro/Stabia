@@ -33,9 +33,10 @@ impl Default for SandboxSettings {
 const CACHES: &[&str] = &[".cache", ".nuget/packages", ".npm", ".cargo/registry", ".cargo/git", "go/pkg/mod", ".m2/repository", ".gradle/caches", ".local/share/pnpm", ".yarn"];
 
 const SECRETS: &[&str] = &[
-    ".stabia", ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker/the settings", ".netrc", ".git-credentials",
+    ".stabia", ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker/config.json", ".netrc", ".git-credentials",
     ".config/gh", ".config/hub", ".config/gcloud", ".npmrc", ".pypirc", ".pgpass", ".my.cnf", ".vault-token",
     ".password-store", ".cargo/credentials", ".cargo/credentials.toml", ".claude/.credentials.json", ".codex/auth.json",
+    ".nuget/NuGet/NuGet.Config", ".config/NuGet/NuGet.Config",
 ];
 
 fn file(home: &Path) -> PathBuf {
@@ -104,9 +105,25 @@ pub fn wrap(program: PathBuf, args: Vec<String>, root: &Path, folder: &Path) -> 
         return (program, args);
     };
     let mut all: Vec<String> = arguments(&settings, &user_home(), root, folder).iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    // A contained command is not handed the user's secrets, in its environment either.
+    for (name, _) in std::env::vars_os() {
+        let name = name.to_string_lossy().into_owned();
+        if secret_variable(&name) {
+            all.extend(["--unsetenv".to_string(), name]);
+        }
+    }
     all.push(program.to_string_lossy().into_owned());
     all.extend(args);
     (bwrap, all)
+}
+
+/// A variable that carries a secret, or a way to the user's own session.
+fn secret_variable(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    ["_API_KEY", "_APIKEY", "_KEY", "_TOKEN", "_PWD", "_CREDENTIALS"].iter().any(|end| upper.ends_with(end))
+        || ["SECRET", "PASSWORD"].iter().any(|word| upper.contains(word))
+        || upper.starts_with("AWS_")
+        || ["DATABASE_URL", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "TMUX", "TMUX_PANE", "DISPLAY", "WAYLAND_DISPLAY"].contains(&upper.as_str())
 }
 
 /// Set when a contained command changed what runs later, outside the sandbox.
@@ -125,7 +142,7 @@ pub fn reviewed() {
 
 /// What in the project runs later by itself: git's configuration and hooks, and Stabia's own.
 pub fn watched(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-    let mut files: Vec<PathBuf> = [".git/config", ".gitmodules", ".stabia/hooks.json", ".stabia/mcp.json"].iter().map(|f| root.join(f)).collect();
+    let mut files: Vec<PathBuf> = [".git", ".git/config", ".git/commondir", ".git/gitdir", ".gitmodules", ".stabia/hooks.json", ".stabia/mcp.json"].iter().map(|f| root.join(f)).collect();
     for folder in [".git/hooks", ".stabia/commands", ".stabia/agents", ".stabia/skills"] {
         files.extend(std::fs::read_dir(root.join(folder)).into_iter().flatten().flatten().map(|e| e.path()));
     }

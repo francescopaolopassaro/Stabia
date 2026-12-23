@@ -598,3 +598,32 @@ async fn an_isolated_sub_agent_writes_in_a_worktree_of_its_own() {
     let name = answer.split("worktrees/").nth(1).and_then(|r| r.split(',').next()).expect("where the work is");
     assert_eq!(std::fs::read_to_string(run.work.join(".stabia/worktrees").join(name).join("b.txt")).unwrap(), "new");
 }
+
+#[tokio::test]
+async fn a_workflow_hands_results_on_and_sends_back_what_fails_its_check() {
+    let plan = serde_json::json!({"steps": [
+        {"id": "write", "prompt": "write the notes", "needs": ["look"], "verify": "mentions the port"},
+        {"id": "look", "prompt": "find the port"}
+    ]});
+    let mut run = run(
+        PermissionChoice::Once,
+        vec![
+            calls(&[("workflow", plan)]),
+            says("port 8080"),
+            says("notes without it"),
+            says("FAIL: the port is missing"),
+            says("notes: port 8080"),
+            says("PASS"),
+            says("done"),
+        ],
+    );
+    send(&mut run).await;
+    let report = &tool_results(&run)[0];
+    assert!(report.starts_with("2 of 2 steps succeeded."), "{report}");
+    assert!(report.contains("## look\nport 8080") && report.contains("## write\nnotes: port 8080"), "{report}");
+
+    let circle = serde_json::json!({"steps": [{"id": "a", "prompt": "x", "needs": ["b"]}, {"id": "b", "prompt": "y", "needs": ["a"]}]});
+    let mut run = self::run(PermissionChoice::Once, vec![calls(&[("workflow", circle)]), says("done")]);
+    send(&mut run).await;
+    assert!(tool_results(&run)[0].contains("circle"));
+}

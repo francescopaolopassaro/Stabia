@@ -166,6 +166,12 @@ impl Colleagues {
         if colleague.frozen {
             return Err(format!("{} is frozen: unfreeze it first", colleague.name));
         }
+        // One Stabia at a time folds the rounds in; the system frees it however the process ends.
+        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(self.folder(&colleague.name).join("distilling.lock"));
+        let _held = match lock {
+            Ok(file) if file.try_lock().is_ok() => file,
+            _ => return Err(format!("{} is already learning in another window", colleague.name)),
+        };
         let after = from.map_or(colleague.distilled, |n| n.saturating_sub(1));
         let fresh: Vec<Round> = self.past(&colleague.name).into_iter().filter(|r| r.seq > after).collect();
         if fresh.is_empty() {

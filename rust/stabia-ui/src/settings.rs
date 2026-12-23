@@ -43,6 +43,12 @@ pub struct Settings {
     /// Vim keys on the prompt line.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vim: Option<bool>,
+    /// Saved conversations older than this many days are deleted at start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleanup_period_days: Option<u32>,
+    /// No hook runs, the user's included.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disable_all_hooks: Option<bool>,
     /// The saved provider or preset that reviews actions in auto mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reviewer: Option<String>,

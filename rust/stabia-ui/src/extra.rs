@@ -287,7 +287,7 @@ pub(crate) fn files(app: &mut App) {
 }
 
 /// Gives `text` to the system's clipboard.
-fn to_clipboard(text: &str) -> Result<(), String> {
+pub(crate) fn to_clipboard(text: &str) -> Result<(), String> {
     let (program, args, bytes): (&str, &[&str], Vec<u8>) = if cfg!(windows) {
         // clip.exe reads UTF-16 when it starts with the mark; anything else loses the accents.
         let wide = std::iter::once(0xFEFF).chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect();

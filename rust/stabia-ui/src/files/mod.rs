@@ -31,6 +31,8 @@ pub(crate) enum Outcome {
 #[derive(Default)]
 pub(crate) struct Files {
     pub shown: bool,
+    /// A picture was chosen: it is shown by the window, not edited.
+    pub picture: Option<PathBuf>,
     pub root: PathBuf,
     /// The folders open in the tree.
     pub open: BTreeSet<PathBuf>,
@@ -67,6 +69,10 @@ impl Files {
     }
 
     pub fn open_file(&mut self, path: &Path) {
+        if crate::picture::is_picture(path) {
+            self.picture = Some(path.to_path_buf());
+            return;
+        }
         if let Some(at) = self.files.iter().position(|f| f.path == path) {
             self.active = at;
             self.in_tree = false;

@@ -3,6 +3,8 @@
 mod app;
 mod clipboard;
 mod commands;
+mod config_panel;
+mod picture;
 mod devops;
 mod dock;
 mod extra;

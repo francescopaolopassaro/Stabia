@@ -66,6 +66,17 @@ impl Shells {
         lock(&self.0).iter().filter(|s| lock(&s.output).ended.is_none()).count()
     }
 
+    /// Every command of the session: id, the command, how it ended (`None` while running), its lines.
+    pub fn list(&self) -> Vec<(usize, String, Option<String>, Vec<String>)> {
+        lock(&self.0)
+            .iter()
+            .map(|s| {
+                let out = lock(&s.output);
+                (s.id, s.command.clone(), out.ended.clone(), out.lines.clone())
+            })
+            .collect()
+    }
+
     pub(crate) fn start(&self, command: &str, root: &std::path::Path, folder: &std::path::Path) -> Result<String, String> {
         if command.trim().is_empty() {
             return Err("give the command to start".into());

@@ -120,6 +120,51 @@ fn mcp(app: &mut App, rest: &[&str]) {
     }
 }
 
+/// A server's entry from the words after its name: options, then a command or an address.
+fn server_from(words: &[&str]) -> Result<Value, String> {
+    let (mut env, mut headers) = (serde_json::Map::new(), serde_json::Map::new());
+    let mut cwd = None;
+    let mut words = words;
+    loop {
+        match words {
+            ["-e" | "--env", pair, rest @ ..] => {
+                let (key, value) = pair.split_once('=').ok_or("-e takes KEY=VALUE")?;
+                env.insert(key.into(), value.into());
+                words = rest;
+            }
+            ["-H" | "--header", pair, rest @ ..] => {
+                let (key, value) = pair.split_once(':').ok_or("-H takes 'Name: value'")?;
+                headers.insert(key.trim().into(), value.trim().into());
+                words = rest;
+            }
+            ["--cwd", folder, rest @ ..] => {
+                cwd = Some(folder.to_string());
+                words = rest;
+            }
+            ["--", rest @ ..] => {
+                words = rest;
+                break;
+            }
+            _ => break,
+        }
+    }
+    let mut server = match words {
+        [url] if url.starts_with("http://") || url.starts_with("https://") => json!({"url": url}),
+        [] => return Err("give a command or an address".into()),
+        command => json!({"command": command}),
+    };
+    if !env.is_empty() {
+        server["env"] = env.into();
+    }
+    if !headers.is_empty() {
+        server["headers"] = headers.into();
+    }
+    if let Some(cwd) = cwd {
+        server["cwd"] = cwd.into();
+    }
+    Ok(server)
+}
+
 /// The list, `add`, `remove` and `edit`. `mcp.json` is rewritten as it is, so that what Stabia
 /// does not know about is kept.
 pub(crate) fn mcp_words(home: &std::path::Path, rest: &[&str]) -> Result<String, String> {
@@ -144,6 +189,9 @@ pub(crate) fn mcp_words(home: &std::path::Path, rest: &[&str]) -> Result<String,
                 .into_iter()
                 .flatten()
                 .map(|(name, server)| {
+                    if server["disabled"] == true {
+                        return format!("  {name}: off (/mcp enable {name})");
+                    }
                     if let Some(url) = server["url"].as_str() {
                         let signed = if stabia_core::mcp::oauth::signed_in(home, name) { " · signed in" } else { "" };
                         return format!("  {name}: {url}{signed}");
@@ -156,13 +204,21 @@ pub(crate) fn mcp_words(home: &std::path::Path, rest: &[&str]) -> Result<String,
             let list = if lines.is_empty() { "No MCP server.".to_string() } else { lines.join("\n") };
             Ok(format!("{list}\n/mcp NAME · add NAME COMMAND|URL · remove NAME · login NAME · reload (in {})", file.display()))
         }
-        ["add", name, url] if url.starts_with("http://") || url.starts_with("https://") => {
-            config["servers"][*name] = json!({"url": url});
-            save(&config, format!("MCP server '{name}' added over HTTP; add headers in mcp.json if it needs a token."))
-        }
-        ["add", name, command @ ..] if !command.is_empty() => {
-            config["servers"][*name] = json!({"command": command});
+        ["add", name, words @ ..] if !words.is_empty() => {
+            let server = server_from(words)?;
+            config["servers"][*name] = server;
             save(&config, format!("MCP server '{name}' added: new tabs start it."))
+        }
+        [verb @ ("enable" | "disable"), name] => {
+            let Some(server) = config["servers"].get_mut(*name).and_then(Value::as_object_mut) else {
+                return Err(format!("No MCP server '{name}'."));
+            };
+            if *verb == "disable" {
+                server.insert("disabled".into(), true.into());
+            } else {
+                server.remove("disabled");
+            }
+            save(&config, format!("MCP server '{name}' {verb}d: new tabs follow."))
         }
         ["remove", name] => {
             if config["servers"].as_object_mut().and_then(|s| s.remove(*name)).is_none() {
@@ -171,7 +227,7 @@ pub(crate) fn mcp_words(home: &std::path::Path, rest: &[&str]) -> Result<String,
             save(&config, format!("MCP server '{name}' removed."))
         }
         ["edit"] => Ok(format!("Edit {}", file.display())),
-        _ => Err("mcp [list | NAME | add NAME COMMAND [ARGS] | add NAME URL | remove NAME | login NAME | logout NAME | reload | edit]".into()),
+        _ => Err("mcp [list | NAME | add NAME [-e K=V] [--cwd DIR] [-H 'K: V'] COMMAND|URL | remove NAME | enable NAME | disable NAME | login NAME | logout NAME | reload | edit]".into()),
     }
 }
 
@@ -189,7 +245,7 @@ fn plugins(app: &mut App, rest: &[&str]) {
                 let state = if p.approved { "approved" } else { "not approved: it does not run" };
                 list.push_str(&format!("\n  {} · native library · {state}", p.name));
             }
-            app.info(format!("{list}\n/plugins install OWNER/REPO · remove NAME · approve NAME · revoke NAME · /reload-plugins"));
+            app.info(format!("{list}\n/plugins install OWNER/REPO|FILE.zip · remove NAME · approve NAME · revoke NAME · /reload-plugins"));
         }
         ["install", source] => {
             let source = source.to_string();
@@ -197,10 +253,11 @@ fn plugins(app: &mut App, rest: &[&str]) {
             let (tx, chat) = (app.tx.clone(), app.id);
             tokio::spawn(async move {
                 let outcome = plugins::install(&settings::home(), &source).await.map(|added| format!(
-                    "Plugin '{}' installed ({}). It can add commands and start programs: use it if you trust \
-                     its source. /reload-plugins to load it.",
+                    "Plugin '{}' installed ({}){}. It can add commands and start programs: use it if you trust \
+                     its source. /reload-plugins to load it; a native library also needs /plugins approve.",
                     added.name,
-                    added.parts()
+                    added.parts(),
+                    added.title().map(|t| format!(": {t}")).unwrap_or_default()
                 ));
                 let _ = tx.send(Msg::Note(chat, outcome));
             });

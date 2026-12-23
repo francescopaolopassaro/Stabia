@@ -26,8 +26,70 @@ impl Plugin {
             .into_iter()
             .filter(|p| self.folder.join(p).exists())
             .collect();
-        has.join(", ")
+        let mut parts = has.join(", ");
+        let native = std::fs::read_dir(&self.folder).into_iter().flatten().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".plugin.json"));
+        if native {
+            if !parts.is_empty() {
+                parts.push_str(", ");
+            }
+            parts.push_str("a native library");
+        }
+        parts
     }
+
+    /// The first heading of its README.
+    pub fn title(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.folder.join("README.md")).ok()?;
+        text.lines().find_map(|l| l.strip_prefix("# ")).map(|t| t.trim().chars().take(120).collect())
+    }
+}
+
+const MOST_UNPACKED: u64 = 200 * 1024 * 1024;
+
+/// Unpacks a zip into `folder`; a name that would leave it refuses the whole archive.
+fn unpack(archive: &Path, folder: &Path) -> Result<(), String> {
+    let file = std::fs::File::open(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("not a zip: {e}"))?;
+    let mut total = 0;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        let inside = entry.enclosed_name().ok_or_else(|| format!("'{}' would leave the plugin's folder", entry.name()))?;
+        let target = folder.join(inside);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut out = std::fs::File::create(&target).map_err(|e| e.to_string())?;
+        // Counted as written: what the archive declares is not to be believed.
+        total += std::io::copy(&mut std::io::Read::take(&mut entry, MOST_UNPACKED - total + 1), &mut out).map_err(|e| e.to_string())?;
+        if total > MOST_UNPACKED {
+            return Err("the archive unpacks to more than 200 MB".into());
+        }
+    }
+    Ok(())
+}
+
+fn install_zip(home: &Path, archive: &Path) -> Result<Plugin, String> {
+    let name = archive.file_stem().and_then(|n| n.to_str()).filter(|n| valid_name(n)).ok_or("the file's name cannot name a folder")?;
+    let folder = home.join("plugins").join(name);
+    if folder.exists() {
+        return Err(format!("'{name}' is already installed: remove it first"));
+    }
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let done = unpack(archive, &folder).and_then(|()| {
+        let plugin = read(folder.clone()).ok_or("the folder could not be read")?;
+        if plugin.parts().is_empty() {
+            return Err("the zip holds no commands, skills, agents, mcp.json or native plugin".into());
+        }
+        Ok(plugin)
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+    done
 }
 
 fn read(folder: PathBuf) -> Option<Plugin> {
@@ -61,6 +123,9 @@ fn valid_name(name: &str) -> bool {
 /// Clones `source` (`owner/repo` on GitHub, or an https address) as a plugin.
 pub async fn install(home: &Path, source: &str) -> Result<Plugin, String> {
     let source = source.trim().trim_end_matches('/');
+    if source.to_ascii_lowercase().ends_with(".zip") && !source.starts_with("https://") {
+        return install_zip(home, Path::new(source));
+    }
     let address = if source.starts_with("https://") {
         source.to_string()
     } else if source.split('/').count() == 2 && source.split('/').all(valid_name) {
@@ -92,7 +157,7 @@ pub async fn install(home: &Path, source: &str) -> Result<Plugin, String> {
     let plugin = read(folder.clone()).ok_or("the folder could not be read")?;
     if plugin.parts().is_empty() {
         let _ = remove(home, name);
-        return Err("that repository holds no commands, skills, agents or mcp.json".into());
+        return Err("that repository holds no commands, skills, agents, mcp.json or native plugin".into());
     }
     Ok(plugin)
 }
@@ -139,5 +204,34 @@ mod tests {
         remove(&home, "demo").unwrap();
         assert!(plugins(&home, &[]).is_empty());
         let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
+#[cfg(test)]
+mod zip_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn a_zip_installs_inside_its_folder_only() {
+        let base = std::env::temp_dir().join(format!("stabia-zip-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let make = |name: &str, entries: &[(&str, &str)]| {
+            let path = base.join(name);
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            for (entry, text) in entries {
+                zip.start_file(*entry, zip::write::SimpleFileOptions::default()).unwrap();
+                zip.write_all(text.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+            path
+        };
+        let good = make("good.zip", &[("commands/hello.md", "hi"), ("README.md", "# Says hello\n")]);
+        let added = install_zip(&base, &good).unwrap();
+        assert_eq!((added.parts().as_str(), added.title().as_deref()), ("commands", Some("Says hello")));
+        let bad = make("bad.zip", &[("commands/x.md", "x"), ("../../out.txt", "no")]);
+        assert!(install_zip(&base, &bad).unwrap_err().contains("leave"));
+        assert!(!base.join("plugins/bad").exists() && !base.join("out.txt").exists());
+        std::fs::remove_dir_all(base).unwrap();
     }
 }

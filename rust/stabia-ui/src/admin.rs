@@ -32,7 +32,8 @@ pub(crate) fn run(app: &mut App, command: &str, rest: &[&str], argument: &str) -
             app.open_files((!file.is_empty()).then(|| std::path::Path::new(file)));
         }
         "/ide" => ide(app, rest),
-        "/config" | "/setup" | "/settings" => config(app),
+        "/config" | "/setup" | "/settings" if rest.first() == Some(&"files") => config(app),
+        "/config" | "/setup" | "/settings" => app.open_config(),
         "/keybindings" => app.info(KEYS),
         "/terminal-setup" => app.info(
             "Nothing to set up: Stabia reads Alt+Enter and Ctrl+J for a new line, and the mouse where the \
@@ -440,7 +441,7 @@ fn open(app: &mut App, argument: &str) {
     }
     let path = app.root.join(argument);
     if path.is_file() {
-        if let Some(viewer) = crate::parity::view(&path) {
+        if let Some(viewer) = crate::picture::view(&path).or_else(|| crate::parity::view(&path)) {
             app.viewer = Some(viewer);
             return;
         }

@@ -39,12 +39,47 @@ impl Store {
         session.title = title;
         session.updated_at = chrono::Utc::now();
         self.0.save_session(&session).map_err(text)?;
+        self.keep_history(&session.id, &spoken);
         self.0.clear_messages(&session.id).map_err(text)?;
         for message in spoken {
             self.0.add_message(&session.id, message).map_err(text)?;
         }
         self.claim(&session.id);
         Ok(Some(session.id))
+    }
+
+    fn history(&self, id: &str) -> std::path::PathBuf {
+        self.1.with_file_name("history").join(format!("{id}.sealed"))
+    }
+
+    /// The messages about to be dropped (a compaction, a clear) are kept aside, encrypted.
+    fn keep_history(&self, id: &str, next: &[&ChatMessage]) {
+        use std::io::Write;
+        let Ok(Some(saved)) = self.0.get_session(id) else { return };
+        let same = |a: &ChatMessage, b: &ChatMessage| a.role == b.role && a.content == b.content;
+        let dropped: Vec<&ChatMessage> = saved.messages.iter().filter(|old| !next.iter().any(|new| same(old, new))).collect();
+        if dropped.is_empty() {
+            return;
+        }
+        let path = self.history(id);
+        let Some(folder) = path.parent().filter(|f| std::fs::create_dir_all(f).is_ok()) else { return };
+        debug_assert!(folder.is_dir());
+        let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) else { return };
+        for message in dropped {
+            if let Some(line) = serde_json::to_string(message).ok().and_then(|json| stabia_core::secrets::seal(&json).ok()) {
+                let _ = writeln!(file, "{line}");
+            }
+        }
+    }
+
+    /// What the conversation no longer holds, oldest first.
+    pub fn earlier(&self, id: &str) -> Vec<ChatMessage> {
+        std::fs::read_to_string(self.history(id))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| stabia_core::secrets::open(line).ok())
+            .filter_map(|json| serde_json::from_str(&json).ok())
+            .collect()
     }
 
     /// Takes the conversation for this process; false when another one has it open. The system
@@ -82,7 +117,19 @@ impl Store {
             .collect())
     }
 
+    /// Deletes what was last saved more than `days` ago and is not open anywhere.
+    pub fn forget_older(&self, days: u32) {
+        let limit = chrono::Utc::now() - chrono::Duration::days(i64::from(days.max(1)));
+        for session in self.0.list_sessions().unwrap_or_default() {
+            if session.updated_at < limit && self.claim(&session.id) {
+                let _ = self.delete(&session.id);
+                self.2.borrow_mut().remove(&session.id);
+            }
+        }
+    }
+
     pub fn delete(&self, id: &str) -> Result<(), String> {
+        let _ = std::fs::remove_file(self.history(id));
         self.0.delete_session(id).map_err(|e| e.to_string())
     }
 

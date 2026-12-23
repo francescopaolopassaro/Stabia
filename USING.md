@@ -12,6 +12,7 @@ Write what you want. While it works you can keep writing: the message is read at
 
 | Command | |
 |---|---|
+| `/orchestrate GOAL` | the job as steps that depend on one another: run in parallel, checked, done again when they fail |
 | `/swarm GOAL` | split a goal among workers with a shared task board |
 | `/swarm` | who is working, on what |
 | `/team GOAL` | planner, builders, reviewer, tester |
@@ -49,9 +50,29 @@ DesireeIA needs files ending in `.gguf`; not every architecture is supported (Qw
 `/cognition` shows the layered memory. `/colleagues keep WORKER` keeps a worker; `bring`, `ask`,
 `talk`, `rename`, `freeze`, `forget`, `distill NAME [from round N] [on MODEL]`.
 
+The model can do the same by itself with the `workflow` tool: each step has its own agent type (and so its own
+model), reads what the steps it `needs` found, and with `verify` is checked by a reviewer and sent back.
+
+## Settings
+
+`/config` opens every setting in one window, by tab: general, providers, safety, agents, extensions. Each row runs
+the command that sets it. `/config files` lists where the settings are kept.
+
+Choosing Free Router (there, in the Models panel or with `/model free-router`) switches the tab at once; after you
+set up a key that works, Stabia asks whether to switch.
+
+On leaving, Stabia prints `stabia --resume ID` for each conversation. Esc twice on an empty prompt takes back the
+last turn's file changes. `stabia mcp add NAME [-e K=V] [--cwd DIR] [-H 'K: V'] COMMAND|URL`, `enable`, `disable`.
+
+`/export` asks what and where: the whole conversation (with what compaction removed) or the last turn, to a file
+or the clipboard. Pictures open with `/open` or from the Files panel; those a prompt names with `@` show as
+thumbnails, and are scaled down before they are sent. Background agents and commands in the Swarm and System
+panels open their output when chosen.
+
 ## Git, operations, failover
 
-`/git [ARGS]` runs git in the folder (status without arguments). `/ops` guides you through operations on
+`/git` opens the Git panel (changes, history graph, branches, stashes, tags, remotes, conflicts, git flow);
+`/git ARGS` runs git in the folder. `/edit [FILE]` opens the project tree and editor. `/ops` guides you through operations on
 git, GitHub, servers, containers, builds, databases and clouds; `/ops list WORDS`, `/ops run ID name=value
 [host=user@server]`. It asks before anything that changes. `/failover set a,b` names the saved providers
 tried when the one in use fails before answering. `/errors` lists the models' last errors, `/unload`
@@ -101,6 +122,9 @@ A paste of 8 lines or 800 characters shows as `[Pasted text #1 +N lines]` and is
 
 ## Plugins, schedules, sandbox
 
+Native plugins (a shared library with tools and commands of your own) go in `~/.stabia/plugins/NAME/` and run
+after `/plugins approve NAME`. A zipped plugin installs with `/plugins install FILE.zip`. [Plugin_Example](Plugin_Example/README.md) is a template and the guide.
+
 `/plugins install OWNER/REPO` adds a plugin: a repository holding `commands/`, `skills/`, `agents/` or `mcp.json`.
 It can start programs, so install only what you trust.
 
@@ -146,6 +170,9 @@ run the line in `cmd`. `--project` takes `-p:KodinnRoot=FOLDER` when Kodinn is e
 `/reviewer PROVIDER` names a model that looks at each command, write and request in auto mode and can refuse it. It
 never asks you: when it is unsure or does not answer, the action goes on and a notice says so. It is a second opinion,
 not a security boundary.
+
+`/advisor PROVIDER` names a second model that comments before the work, on repeated errors, on critical files and
+before the answer. It never refuses anything. While a command or sub-agent runs, Ctrl+B moves it to the background.
 
 ## Keys
 

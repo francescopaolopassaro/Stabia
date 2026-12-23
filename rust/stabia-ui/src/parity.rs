@@ -45,6 +45,9 @@ fn approved(home: &Path) -> HashMap<String, String> {
 /// The user's hooks, and the project's when the folder is trusted and its file was approved as it
 /// is now. The second value says that a project file is waiting for `/hooks review`.
 pub(crate) fn hooks_for(home: &Path, root: &Path, trusted: bool) -> (Result<Hooks, String>, bool) {
+    if crate::settings::Settings::load(home).is_ok_and(|s| s.disable_all_hooks == Some(true)) {
+        return (Ok(Hooks::default()), false);
+    }
     let mut hooks = match Hooks::load(home) {
         Ok(hooks) => hooks,
         Err(e) => return (Err(e), false),
@@ -297,6 +300,8 @@ pub(crate) struct Viewer {
     pub title: String,
     pub lines: Vec<String>,
     pub scroll: usize,
+    /// A picture, drawn in place of the lines.
+    pub picture: Option<std::sync::Arc<image::RgbaImage>>,
 }
 
 const VIEWABLE: u64 = 2_000_000;
@@ -311,7 +316,7 @@ pub(crate) fn view(path: &Path) -> Option<Viewer> {
         return None;
     }
     let lines = text.lines().enumerate().map(|(n, l)| format!("{:>5}  {}", n + 1, l.replace('\t', "    "))).collect();
-    Some(Viewer { title: path.display().to_string(), lines, scroll: 0 })
+    Some(Viewer { title: path.display().to_string(), lines, scroll: 0, picture: None })
 }
 
 /// The files of a folder, folders first, for `/open` alone.
@@ -365,6 +370,47 @@ pub(crate) fn process_figures() -> String {
         ),
         None => "not available".into(),
     }
+}
+
+/// One line of `logs/sessions.log`: a session opened, resumed, cleared, forked or closed.
+/// Failing to write it stops nothing.
+pub fn session_log(home: &std::path::Path, what: &str, session: &str, folder: &std::path::Path, model: &str) {
+    use std::io::Write;
+    let line = serde_json::json!({
+        "at": chrono::Utc::now().to_rfc3339(), "what": what, "session": session, "dir": folder, "model": model,
+    });
+    let logs = home.join("logs");
+    if std::fs::create_dir_all(&logs).is_ok() {
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(logs.join("sessions.log")) {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+}
+
+/// What a project puts in Stabia's hands once trusted, for the eye before `/trust yes`.
+pub(crate) fn brought_by(root: &Path) -> String {
+    let mut lines = Vec::new();
+    let files: Vec<&str> = ["STABIA.md", "AGENTS.md", "CLAUDE.md"].into_iter().filter(|f| root.join(f).is_file()).collect();
+    if !files.is_empty() {
+        lines.push(format!("  instructions: {}", files.join(", ")));
+    }
+    for (what, folder) in [("skills", "skills"), ("commands", "commands"), ("agents", "agents")] {
+        let names: Vec<String> = std::fs::read_dir(root.join(".stabia").join(folder))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path().file_stem().unwrap_or_default().to_string_lossy().into_owned())
+            .collect();
+        if !names.is_empty() {
+            lines.push(format!("  {what}: {}", names.join(", ")));
+        }
+    }
+    for (what, file) in [("hooks", "hooks.json"), ("MCP servers", "mcp.json")] {
+        if root.join(".stabia").join(file).is_file() {
+            lines.push(format!("  {what}: .stabia/{file}"));
+        }
+    }
+    lines.join("\n")
 }
 
 #[cfg(test)]

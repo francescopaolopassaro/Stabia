@@ -75,6 +75,9 @@ Small non-generative models ([Laya](https://huggingface.co/convaiinnovations/lay
 Every task that needed work becomes an episode. Lessons seen twice become facts; steps that keep working become procedures; old unused episodes fade. What is relevant is recalled before each prompt. `/cognition` shows it.
 
 ### 🐝 Swarms, teams and colleagues
+
+- **Orchestration with checks** (`/orchestrate`): a job becomes steps with dependencies, run in parallel by
+  different roles and models; a reviewer verifies each result and sends back what fails.
 - `/swarm GOAL` — named workers, a shared task board with dependencies, messages between them.
 - `/team GOAL` — planner, builders, reviewer, tester.
 - `/roles planner anthropic` · `/roles test ollama qwen3` — a model per role, with fallbacks.
@@ -124,6 +127,11 @@ cargo test --release -p stabia-core --test bench -- --ignored --nocapture
 | Local decision (Laya typed-decisions, CUDA) | ~14 ms |
 
 Medians on the machine above; yours will differ.
+
+## 🧩 Write a plugin
+
+Your own tools and commands as a native library, run in a separate process and only after you approve it.
+Start from **[Plugin_Example](Plugin_Example/README.md)**: copy it, build it, approve it.
 
 ## ⌨️ Commands
 

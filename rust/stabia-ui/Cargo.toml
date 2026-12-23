@@ -32,6 +32,7 @@ reqwest.workspace = true
 sha2.workspace = true
 sys-locale = "0.3"
 arboard.workspace = true
+image.workspace = true
 png = "0.17"
 chrono.workspace = true
 tracing.workspace = true

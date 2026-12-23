@@ -213,6 +213,7 @@ pub(crate) fn run(app: &mut App, line: &str) {
         "/clear" => match app.agent.as_mut() {
             Some(agent) => {
                 agent.clear();
+                app.log_session("clear");
                 app.entries.clear();
                 app.session = None;
                 app.title.clear();
@@ -254,6 +255,10 @@ pub(crate) fn run(app: &mut App, line: &str) {
                 if let Err(e) = app.policy.rules().set_trust(app.policy.root(), state) {
                     app.error(format!("could not save: {e}"));
                 }
+            }
+            let brought = crate::parity::brought_by(app.policy.root());
+            if !brought.is_empty() {
+                app.info(format!("This project brings:\n{brought}"));
             }
             let now = match app.policy.trust() {
                 TrustState::Trusted => "trusted",
@@ -462,8 +467,16 @@ fn ultraplan(app: &mut App, goal: &str) {
     app.ask_agent(prompt, format!("/ultraplan {goal}"));
 }
 
-/// `/export [FILE]`, or `/export last [N]` for the last turns only.
+/// `/export` opens the window; `/export all|FILE`, `/export last [N]` and `/export copy [last [N]]`.
 fn export(app: &mut App, arguments: &str) {
+    if arguments.is_empty() {
+        return app.open_export();
+    }
+    let (copy, arguments) = match arguments.split_once(' ').unwrap_or((arguments, "")) {
+        ("copy", rest) => (true, rest.trim()),
+        _ => (false, arguments),
+    };
+    let arguments = if arguments == "all" { "" } else { arguments };
     let mut words = arguments.split_whitespace();
     let (turns, file) = match words.next() {
         Some("last") => match words.next().map(str::parse::<usize>) {
@@ -476,13 +489,24 @@ fn export(app: &mut App, arguments: &str) {
     let asked: Vec<usize> = app.entries.iter().enumerate().filter(|(_, e)| matches!(e, Entry::User(_))).map(|(i, _)| i).collect();
     let from = turns.map_or(0, |n| asked.get(asked.len().saturating_sub(n)).copied().unwrap_or(0));
     let mut text = format!("# {}\n\n{} · {}\n", if app.title.is_empty() { "Stabia" } else { &app.title }, app.provider_name, app.model);
-    for entry in app.entries.iter().skip(from) {
+    // What compaction took out of the conversation is still in its history.
+    let earlier = match (turns, &app.sessions, &app.session) {
+        (None, Some(store), Some(session)) => crate::app::entries_of(&store.earlier(session)),
+        _ => Vec::new(),
+    };
+    for entry in earlier.iter().chain(app.entries.iter().skip(from)) {
         match entry {
             Entry::User(t) => text.push_str(&format!("\n## You\n\n{t}\n")),
             Entry::Assistant(t) => text.push_str(&format!("\n## Stabia\n\n{t}\n")),
             Entry::Tool { title, output, .. } => text.push_str(&format!("\n**{title}**\n\n````\n{output}\n````\n")),
             _ => {}
         }
+    }
+    if copy {
+        return match crate::extra::to_clipboard(&text) {
+            Ok(()) => app.info("Copied to the clipboard."),
+            Err(e) => app.error(format!("could not copy: {e}")),
+        };
     }
     let name = if file.is_empty() {
         format!("stabia-{}.md", chrono::Local::now().format("%Y%m%d-%H%M%S"))
@@ -557,7 +581,10 @@ fn free_router(app: &mut App, arguments: &str) {
         "add" if rest.trim().is_empty() => list_providers(app),
         "add" => choose(app, rest.trim()),
         _ if app.working => app.error("Still working on the previous request."),
-        _ => {
+        verb => {
+            if verb.eq_ignore_ascii_case("on") {
+                app.select_router();
+            }
             app.working = true;
             let (router, tx, arguments) = (Arc::clone(&app.router), app.tx.clone(), arguments.to_string());
             tokio::spawn(async move {
@@ -671,6 +698,14 @@ fn keep_key(app: &mut App, name: &str, key: &str) {
 pub(crate) fn wizard_answer(app: &mut App, answer: String) {
     match app.mode.clone() {
         Mode::Key(name) => keep_key(app, &name, &answer),
+        Mode::UseRouter => {
+            app.mode = Mode::Chat;
+            if matches!(answer.to_lowercase().as_str(), "" | "y" | "yes" | "s" | "si" | "sì") {
+                app.select_router();
+            } else {
+                app.info(format!("Staying with {} · {}. /model free-router changes it.", app.provider_name, app.model));
+            }
+        }
         Mode::Chat => {}
         Mode::Pick(_) if answer.is_empty() => {}
         Mode::Pick(_) => choose(app, &answer),
@@ -691,21 +726,30 @@ fn connect(app: &mut App, provider: String, settings: BTreeMap<String, String>, 
     app.working = true;
     app.info("Checking the key…");
     let (router, tx, retry) = (Arc::clone(&app.router), app.tx.clone(), app.mode.clone());
+    let elsewhere = app.provider_id != "free-router";
     tokio::spawn(async move {
         let next = match router.add_key(&provider, &key, settings, None).await {
             Ok(stored) => {
                 let _ = tx.send(Msg::Info(format!("Saved: {}. Trying it…", stored.label)));
+                let mut works = false;
                 let message = match router.test_key(&stored.id).await {
-                    Ok(t) => Msg::Info(format!(
-                        "It works: {} answered \"{}\" in {:.1} s.",
-                        t.model,
-                        t.reply.trim(),
-                        t.elapsed.as_secs_f32()
-                    )),
+                    Ok(t) => {
+                        works = true;
+                        Msg::Info(format!(
+                            "It works: {} answered \"{}\" in {:.1} s.",
+                            t.model,
+                            t.reply.trim(),
+                            t.elapsed.as_secs_f32()
+                        ))
+                    }
                     Err(e) => Msg::Error(format!("The key is saved, but the test failed: {e}")),
                 };
                 let _ = tx.send(message);
-                Mode::Chat
+                if works && elsewhere {
+                    Mode::UseRouter
+                } else {
+                    Mode::Chat
+                }
             }
             Err(e) => {
                 let _ = tx.send(Msg::Error(format!("{e}\nTry again, or Esc to leave.")));
