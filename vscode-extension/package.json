@@ -1,6 +1,6 @@
 {
-  "name": "stabia",
-  "displayName": "Stabia",
+  "name": "stabia-agent",
+  "displayName": "Stabia Agent",
   "description": "The Stabia coding agent in VS Code: chat, approvals and the selection, over `stabia serve`.",
   "version": "0.1.2",
   "publisher": "digitalsolutions-it",
