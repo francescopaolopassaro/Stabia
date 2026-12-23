@@ -15,12 +15,18 @@ A chat in the side bar that drives the [Stabia](https://github.com/francescopaol
 
 ## Install
 
-Stabia first (see the main README), then:
+Stabia first (see the main README), then **[Stabia Agent](https://marketplace.visualstudio.com/items?itemName=digitalsolutions-it.stabia-agent)** from the Marketplace:
+
+```
+code --install-extension digitalsolutions-it.stabia-agent
+```
+
+Or build it from the repository:
 
 ```
 cd vscode-extension
 npx @vscode/vsce package
-code --install-extension stabia-0.1.2.vsix
+code --install-extension stabia-agent-0.1.2.vsix
 ```
 
 If VS Code does not find `stabia`, set `stabia.path` to the full path (`~/.cargo/bin/stabia`). The extension stays

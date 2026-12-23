@@ -324,12 +324,18 @@ Stabia in the side bar of VS Code, with the providers, settings and memory of yo
 - **Ask about the selection:** select code, right-click, *Stabia: Ask about the selection*.
 - **Tool calls** open to show their output; **Stop** interrupts, **New** starts over.
 
-Install [Stabia](#-quick-start) first, then from the repository:
+Install [Stabia](#-quick-start) first, then **[Stabia Agent](https://marketplace.visualstudio.com/items?itemName=digitalsolutions-it.stabia-agent)** from the Marketplace:
+
+```
+code --install-extension digitalsolutions-it.stabia-agent
+```
+
+Or build it from the repository:
 
 ```
 cd vscode-extension
 npx @vscode/vsce package
-code --install-extension stabia-0.1.2.vsix
+code --install-extension stabia-agent-0.1.2.vsix
 ```
 
 More in [vscode-extension](vscode-extension/README.md).
