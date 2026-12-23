@@ -15,7 +15,7 @@
 
 ![Stabia in the terminal](docs/images/demo.gif)
 
-[Quick start](#-quick-start) · [Features](#-features) · [Performance](#-performance) · [Agent 365](#-microsoft-agent-365) · [Compare](#-how-it-compares) · [Commands](#-commands) · [Automate](SCRIPTING.md) · [Contribute](CONTRIBUTING.md)
+[Quick start](#-quick-start) · [Features](#-features) · [Performance](#-performance) · [Agent 365](#-microsoft-agent-365) · [Compare](#-how-it-compares) · [VS Code](#-vs-code) · [Commands](#-commands) · [Automate](SCRIPTING.md) · [Contribute](CONTRIBUTING.md)
 
 ⭐ **If Stabia is useful to you, star it: it is how others find it.**
 
@@ -292,8 +292,24 @@ commands run by the agent do not see it.
 
 ## 🧑‍💻 VS Code
 
-A chat in the side bar with approvals, tool output and "ask about the selection": see
-**[vscode-extension](vscode-extension/README.md)**.
+Stabia in the side bar of VS Code, with the providers, settings and memory of your terminal.
+
+![The Stabia panel in VS Code asking to write a file, with the changed lines in red and green](docs/images/vscode.png)
+
+- **See the change before it happens:** removed lines in red, added in green, then **Allow once** or **Refuse**.
+- **Formatted answers:** headings, lists, tables and code blocks.
+- **Ask about the selection:** select code, right-click, *Stabia: Ask about the selection*.
+- **Tool calls** open to show their output; **Stop** interrupts, **New** starts over.
+
+Install [Stabia](#-quick-start) first, then from the repository:
+
+```
+cd vscode-extension
+npx @vscode/vsce package
+code --install-extension stabia-0.1.2.vsix
+```
+
+More in [vscode-extension](vscode-extension/README.md).
 
 ## 🧩 Write a plugin
 
