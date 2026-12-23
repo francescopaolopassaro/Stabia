@@ -90,6 +90,7 @@ pub const MENU: &[(&str, &str)] = &[
     ("/statusline", "what the bottom line shows"),
     ("/reviewer", "a model that can refuse actions in auto mode"),
     ("/advisor", "a second model that comments on the work"),
+    ("/a365", "Microsoft Agent 365: is it on, and where the telemetry goes"),
     ("/autocompact", "when to summarise by itself"),
     ("/magicdocs", "living documents"),
     ("/workflows", "your saved workflows"),

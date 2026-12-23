@@ -296,9 +296,27 @@ pub(crate) async fn mcp_tools(file: &Path) -> (Vec<Box<dyn Tool>>, Vec<String>) 
         },
         Err(_) => return (tools, problems),
     };
-    for (server, settings) in config.servers.into_iter().filter(|(_, s)| !s.disabled) {
+    let home = file.parent();
+    connect(config.servers, home, &mut tools, &mut problems, &mut resources).await;
+    if !resources.is_empty() {
+        for name in ["mcp_resources_list", "mcp_resource_read"] {
+            tools.push(Box::new(McpResources { name, servers: resources.clone() }));
+        }
+    }
+    (tools, problems)
+}
+
+/// Starts each enabled server and takes its tools. `home` holds the tokens of `/mcp login`.
+async fn connect(
+    servers: HashMap<String, McpServer>,
+    home: Option<&Path>,
+    tools: &mut Vec<Box<dyn Tool>>,
+    problems: &mut Vec<String>,
+    resources: &mut Vec<(String, Arc<McpClient>)>,
+) {
+    for (server, settings) in servers.into_iter().filter(|(_, s)| !s.disabled) {
         // Signed in with `/mcp login`: the token is kept beside this file.
-        let token = match (&settings.url, file.parent()) {
+        let token = match (&settings.url, home) {
             (Some(address), Some(home)) => crate::mcp::oauth::token(home, &server, address).await,
             _ => None,
         };
@@ -333,10 +351,19 @@ pub(crate) async fn mcp_tools(file: &Path) -> (Vec<Box<dyn Tool>>, Vec<String>) 
             Err(e) => problems.push(format!("MCP server '{server}': {e}")),
         }
     }
-    if !resources.is_empty() {
-        for name in ["mcp_resources_list", "mcp_resource_read"] {
-            tools.push(Box::new(McpResources { name, servers: resources.clone() }));
-        }
-    }
+}
+
+/// The tools of the MCP servers Agent 365 governs for this agent.
+pub(crate) async fn a365_tools(settings: &crate::a365::Settings) -> (Vec<Box<dyn Tool>>, Vec<String>) {
+    let (found, mut problems) = crate::a365::tooling::discover(settings).await;
+    let servers = found
+        .into_iter()
+        .filter_map(|s| {
+            let server = serde_json::from_value(serde_json::json!({"url": s.url, "headers": s.headers})).ok()?;
+            Some((s.name, server))
+        })
+        .collect();
+    let (mut tools, mut resources) = (Vec::new(), Vec::new());
+    connect(servers, None, &mut tools, &mut problems, &mut resources).await;
     (tools, problems)
 }

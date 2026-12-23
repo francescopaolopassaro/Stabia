@@ -23,7 +23,7 @@ use super::shells::Shells;
 use super::checkpoints::Checkpoints;
 use crate::browser::{BrowserTool, Guardrail};
 use super::team::Board;
-use super::extensions::{mcp_tools, Hooks, Host};
+use super::extensions::{a365_tools, mcp_tools, Hooks, Host};
 use super::types::{agent_types, AgentType};
 use super::memory::Memory;
 use crate::compressor::squeeze::Squeezer;
@@ -278,6 +278,12 @@ pub struct Agent {
     focus: Option<String>,
     /// Sub-agents do not start further ones.
     delegates: bool,
+    /// The servers Agent 365 governs are still to be asked for.
+    a365_tooling: bool,
+    /// The conversation's id in the reports.
+    conversation: Option<String>,
+    /// The run being reported to Agent 365.
+    run: Option<crate::a365::telemetry::Run>,
     inbox: Inbox,
     memory: Option<Memory>,
     /// Where background sub-agents are followed; without it every sub-agent is waited for.
@@ -462,6 +468,9 @@ impl Agent {
             mcp: Vec::new(),
             focus: None,
             delegates: true,
+            a365_tooling: false,
+            conversation: None,
+            run: None,
             inbox: Inbox::default(),
             memory: None,
             jobs: None,
@@ -650,6 +659,7 @@ impl Agent {
 
     /// The MCP servers listed in this file are started before the first turn.
     pub fn with_mcp(mut self, file: PathBuf) -> Self {
+        self.a365_tooling = true;
         self.mcp = vec![file];
         self
     }
@@ -1099,6 +1109,14 @@ impl Agent {
             found.into_iter().for_each(|tool| self.tools.register(tool));
             problems.into_iter().for_each(|p| self.sink.event(AgentEvent::Notice(p)));
         }
+        if std::mem::take(&mut self.a365_tooling) && self.delegates {
+            let settings = crate::a365::settings();
+            if settings.enabled && settings.tooling {
+                let (found, problems) = a365_tools(settings).await;
+                found.into_iter().for_each(|tool| self.tools.register(tool));
+                problems.into_iter().for_each(|p| self.sink.event(AgentEvent::Notice(p)));
+            }
+        }
         if let Some(native) = self.native.clone().filter(|_| std::mem::take(&mut self.native_pending)) {
             let (found, problems) = native.tools().await;
             for tool in found {
@@ -1154,6 +1172,8 @@ impl Agent {
             message.images = images;
         }
         self.messages.push(message);
+        let conversation = self.conversation.get_or_insert_with(|| uuid::Uuid::new_v4().to_string()).clone();
+        self.run = crate::a365::telemetry::begin(&conversation, &prompt, !self.delegates);
         self.advise_plan().await;
         let mut result = self.work(cancel.clone()).await;
         // A model that cannot see would refuse every request from here on: the pictures are taken out.
@@ -1173,6 +1193,13 @@ impl Agent {
             }
         }
         self.remember_episode(&prompt, started, &result);
+        if let Some(run) = self.run.take() {
+            match &result {
+                Ok(done) => run.end(&done.text, (done.outcome == SendOutcome::Stuck).then_some("the run got stuck")),
+                Err(ProviderError::Cancelled) => run.end("", Some("cancelled")),
+                Err(e) => run.end("", Some(&e.to_string())),
+            }
+        }
         result
     }
 
@@ -1252,7 +1279,10 @@ impl Agent {
             if turn > 0 && self.is_full() {
                 self.compact_and_go_on(&cancel).await;
             }
-            let response = match self.stream_turn(&self.messages, &tools, &cancel).await {
+            let asked_at = crate::a365::telemetry::Run::now();
+            let answered = self.stream_turn(&self.messages, &tools, &cancel).await;
+            self.report_chat(asked_at, &answered);
+            let response = match answered {
                 // A server that will not take pictures gets the words alone, said so.
                 Err(e) if self.messages.iter().any(|m| !m.images.is_empty()) && e.to_string().to_lowercase().contains("image") => {
                     for message in self.messages.iter_mut().filter(|m| !m.images.is_empty()) {
@@ -1400,6 +1430,23 @@ impl Agent {
         unreachable!("the turn loop only ends by returning")
     }
 
+    fn report_chat(&self, started: u128, answered: &Result<LlmResponse, ProviderError>) {
+        let Some(run) = &self.run else { return };
+        let input = self.messages.last().map(|m| m.content.as_str()).unwrap_or_default();
+        let (model, provider) = (self.provider.model_id(), self.provider.provider_id());
+        match answered {
+            Ok(r) => {
+                let finish = match r.stop_reason {
+                    StopReason::ToolUse => "tool_call",
+                    StopReason::MaxTokens => "length",
+                    _ => "stop",
+                };
+                run.chat(started, model, provider, input, &r.text, (r.usage.input_tokens, r.usage.output_tokens), finish, None);
+            }
+            Err(e) => run.chat(started, model, provider, input, "", (0, 0), "error", Some(&e.to_string())),
+        }
+    }
+
     fn record_usage(&mut self, usage: &LlmUsage) {
         // An estimate from the listed price, when the provider does not bill in the reply.
         let mut usage = usage.clone();
@@ -1502,6 +1549,7 @@ impl Agent {
             name: call.name.clone(),
             arguments: call.arguments.clone(),
         });
+        let began = crate::a365::telemetry::Run::now();
         let allowed = verdict.decision == Some(crate::agents::hooks::Decision::Allow);
         let mut denied = refused.is_some();
         let (ok, mut output) = match refused {
@@ -1528,6 +1576,9 @@ impl Agent {
             context.extend(after.context);
         }
         self.advisor_saw(&call, ok, &output);
+        if let Some(run) = &self.run {
+            run.tool(began, &call.name, &call.id, &call.arguments.to_string(), &output, ok);
+        }
         for said in context {
             output.push_str(&format!("\n[hook] {said}"));
         }

@@ -331,7 +331,14 @@ fn header(frame: &mut Frame, app: &App, area: Rect) {
         Span::styled(format!("   {} · {}", app.provider_name, app.model), style(SKY)),
     ]);
     let room = Rect { width: inner.width.saturating_sub(word.len() as u16 + 1), ..inner };
-    let second = Line::styled(where_and_help(&app.policy.root().display().to_string(), usize::from(room.width)), style(MUTED));
+    let version = concat!(" v", env!("CARGO_PKG_VERSION"), "  ");
+    let second = Line::from(vec![
+        Span::styled(version, style(YELLOW)),
+        Span::styled(
+            where_and_help(&app.policy.root().display().to_string(), usize::from(room.width).saturating_sub(version.len())),
+            style(MUTED),
+        ),
+    ]);
     frame.render_widget(Paragraph::new(vec![first, second]), room);
     if inner.width > 40 && inner.height > 0 {
         let chip = Rect::new(inner.right() - word.len() as u16 - 1, inner.y, word.len() as u16, 1);

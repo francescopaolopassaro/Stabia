@@ -2178,6 +2178,8 @@ impl App {
         // Tests must not read or write the user's settings.
         let shield = if cfg!(test) { Shield::new(Default::default()) } else { Shield::open(&home) };
         let shield = Arc::new(shield.map_err(anyhow::Error::msg)?);
+        let masking = Arc::clone(&shield);
+        stabia_core::a365::telemetry::mask_with(Arc::new(move |text| masking.mask(text)));
         let squeezer = if cfg!(test) { Ok(Squeezer::default()) } else { Squeezer::open(&home) };
         let squeezer = Arc::new(squeezer.map_err(anyhow::Error::msg)?);
         // Tests must not write among the user's conversations.

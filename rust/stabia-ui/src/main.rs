@@ -189,6 +189,8 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         words: Vec<String>,
     },
+    /// Microsoft Agent 365: status, or `serve` to answer its messages and notifications
+    A365 { words: Vec<String> },
     /// Send a prompt or command to the open interface (after /remote on there)
     Send { text: Vec<String> },
 }
@@ -246,6 +248,7 @@ async fn main() -> anyhow::Result<()> {
     }
     go_to(&args)?;
     stabia_ui::start_log();
+    stabia_ui::start_a365();
     if args.trust {
         stabia_ui::trust_folder().map_err(anyhow::Error::msg)?;
     }
@@ -284,6 +287,7 @@ async fn main() -> anyhow::Result<()> {
             }
             return Ok(());
         }
+        Some(Command::A365 { words }) => return stabia_ui::a365(&words).await.map_err(anyhow::Error::msg),
         Some(Command::Send { text }) => {
             println!("{}", stabia_ui::send_remote(&text.join(" ")).await.map_err(anyhow::Error::msg)?);
             return Ok(());
@@ -314,7 +318,9 @@ async fn main() -> anyhow::Result<()> {
                 input_format: "text".into(),
                 max_budget: args.max_budget_usd,
             };
-            return stabia_ui::serve(job).await.map_err(anyhow::Error::msg);
+            let served = stabia_ui::serve(job).await;
+            stabia_ui::flush_a365().await;
+            return served.map_err(anyhow::Error::msg);
         }
         None => {}
     }
@@ -342,13 +348,15 @@ async fn main() -> anyhow::Result<()> {
             input_format: args.input_format,
             max_budget: args.max_budget_usd,
         };
-        let completed = stabia_ui::run_headless(job).await.map_err(anyhow::Error::msg)?;
+        let completed = stabia_ui::run_headless(job).await;
+        stabia_ui::flush_a365().await;
+        let completed = completed.map_err(anyhow::Error::msg)?;
         std::process::exit(i32::from(!completed));
     }
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         anyhow::bail!("stabia needs an interactive terminal (or -p for a single task)");
     }
-    stabia_ui::run(stabia_ui::Options {
+    let ran = stabia_ui::run(stabia_ui::Options {
         provider: args.provider,
         model: args.model,
         base_url: args.base_url,
@@ -357,5 +365,7 @@ async fn main() -> anyhow::Result<()> {
         resume: args.session,
         fork: args.fork_session,
     })
-    .await
+    .await;
+    stabia_ui::flush_a365().await;
+    ran
 }

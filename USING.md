@@ -153,6 +153,28 @@ tab in it, `/sandbox diff NAME` lists what changed, `/sandbox apply NAME [--remo
 Say `firefox` to the browser tool, or set `STABIA_FIREFOX` to its path. Without a Chrome-family browser, Firefox is
 used by itself.
 
+## Microsoft Agent 365
+
+Off unless `STABIA_A365=1` (the `KODINNCLI_A365*` names work too). Set `STABIA_A365_TENANT_ID`,
+`STABIA_A365_AGENT_ID`, `STABIA_A365_CLIENT_ID`, one of `STABIA_A365_CLIENT_SECRET` or
+`STABIA_A365_CLIENT_CERT_PATH` (`.pfx` or `.pem`), and `STABIA_A365_USER_ID`, your Entra object id. The secret is
+taken out of the environment at start, so commands the agent runs do not see it. `/a365` and `stabia a365` say what
+is on and the last problem.
+
+| Variable | Effect |
+|---|---|
+| `STABIA_A365_EXPORT` | `agent365` (default), `otlp` with `STABIA_A365_OTLP_ENDPOINT`, or `file` (`logs/telemetry.jsonl`) |
+| `STABIA_A365_RECORD_CONTENT=1` | send prompts, answers and tool arguments, after the privacy rules when they are on |
+| `STABIA_A365_TOOLING=1` | add the MCP servers Agent 365 governs for this agent |
+| `STABIA_A365_BLUEPRINT_ID` | the blueprint; give it as `CLIENT_ID` too to get tokens for an agent identity |
+| `STABIA_A365_AGENTIC_USER_ID`, `_EMAIL`, `STABIA_A365_AGENT_NAME` | who the agent is |
+
+`stabia a365 serve` listens on `127.0.0.1:3978/api/messages` (`STABIA_A365_PORT`, `_SERVE_FOLDER`,
+`_ALLOWED_SENDERS`); put a tunnel or a reverse proxy in front. A request without a valid Microsoft token for this
+agent is refused. Each message is a headless run in that folder, where actions needing a permission are refused:
+`STABIA_A365_SKIP_PERMISSIONS=1` lets them all through, which means whoever can write to the agent can run commands
+on this machine.
+
 ## Coming from Kodinn CLI
 
 With the Kodinn sources next to this folder and .NET 10:

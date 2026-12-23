@@ -71,6 +71,7 @@ pub(crate) fn run(app: &mut App, command: &str, rest: &[&str], argument: &str) -
         "/statusline" => status_line(app, argument),
         "/reviewer" => reviewer(app, argument),
         "/advisor" => advisor(app, argument),
+        "/a365" => app.info(stabia_core::a365::settings().describe()),
         "/cd" => change_folder(app, argument),
         "/autocompact" => auto_compact(app, rest),
         "/background" => {

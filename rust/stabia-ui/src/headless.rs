@@ -104,6 +104,8 @@ pub(crate) fn build(job: &Headless, gate: Arc<PermissionGate>, sink: Arc<dyn Age
     let mut tools = ToolRegistry::new(root.clone());
     register_builtins(&mut tools);
     let shield = Arc::new(Shield::open(&home)?);
+    let masking = Arc::clone(&shield);
+    stabia_core::a365::telemetry::mask_with(Arc::new(move |text| masking.mask(text)));
     let guard = Arc::new(Guard { tpm: Tpm::load(home.join("tpm.json")), ..Default::default() });
     let provider = Arc::new(Guarded::new(Arc::new(Shielded::new(provider, Arc::clone(&shield))), Arc::clone(&guard), local));
     let saved_roles = crate::roles::load(&home);

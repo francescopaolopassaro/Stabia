@@ -1,7 +1,10 @@
 # Changelog
 
-## 0.11
+## 0.1.2
 
+- Microsoft Agent 365: each run is reported as OTLP spans (run, model requests, tools) to Agent 365, an OTLP
+  collector or a file; message text and arguments only when asked. MCP servers governed by Agent 365.
+  `stabia a365 serve` answers its messages, e-mails and document mentions. Off unless `STABIA_A365=1`.
 - Pictures in the terminal (`/open`, Files, thumbnails of `@` mentions); large ones are scaled down, and a model
   that cannot see gets the request without them.
 - `/export` has a window; the whole conversation includes what compaction removed, kept encrypted.

@@ -5,6 +5,7 @@
 pub mod free_router;
 pub mod pkl;
 pub mod plugins;
+pub mod a365;
 pub mod secrets;
 pub mod agents;
 pub mod browser;

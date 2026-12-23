@@ -4,6 +4,8 @@
 
 ### The coding agent that thinks on your machine, works as a swarm, and keeps your data yours.
 
+🏢 **The only Rust coding agent compatible with [Microsoft Agent 365](#-microsoft-agent-365)**
+
 **Local decision models · layered CoALA memory · multi-provider teams · free models out of the box · a real browser**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
@@ -13,7 +15,7 @@
 
 ![Stabia in the terminal](docs/images/demo.gif)
 
-[Quick start](#-quick-start) · [Features](#-features) · [Performance](#-performance) · [Commands](#-commands) · [Automate](SCRIPTING.md) · [Contribute](CONTRIBUTING.md)
+[Quick start](#-quick-start) · [Features](#-features) · [Performance](#-performance) · [Agent 365](#-microsoft-agent-365) · [Commands](#-commands) · [Automate](SCRIPTING.md) · [Contribute](CONTRIBUTING.md)
 
 ⭐ **If Stabia is useful to you, star it: it is how others find it.**
 
@@ -127,6 +129,113 @@ cargo test --release -p stabia-core --test bench -- --ignored --nocapture
 | Local decision (Laya typed-decisions, CUDA) | ~14 ms |
 
 Medians on the machine above; yours will differ.
+
+## 🏢 Microsoft Agent 365
+
+Stabia speaks to Agent 365 without any Microsoft SDK: telemetry goes over
+[direct OTLP/HTTP](https://learn.microsoft.com/en-us/microsoft-agent-365/developer/direct-open-telemetry-integration),
+governed MCP servers become tools, and Agent 365 can write to the agent. Everything is off until `STABIA_A365=1`.
+
+> Built to Microsoft's published formats and covered by tests; **not yet verified against a live Agent 365 tenant**.
+
+### 1. What you need
+
+- A tenant with Agent 365 enabled, and at least one user with a **Microsoft 365 E7** or **Microsoft Agent 365**
+  licence. Without it telemetry is dropped, although the service answers `200`.
+- To set it up: Global Administrator, or Agent ID Developer with a Global Administrator for the consents.
+- For MCP tools: a Microsoft 365 Copilot licence (Work IQ is in preview). Notifications need the Frontier preview.
+- [.NET 10](https://dotnet.microsoft.com/download), only for Microsoft's setup CLI.
+
+### 2. Create the blueprint and the agent identity
+
+```
+dotnet tool install --global Microsoft.Agents.A365.DevTools.Cli
+a365 setup requirements
+a365 setup all --agent-name stabia --authmode s2s
+```
+
+With `--agent-name` no Azure hosting is created: the agent runs wherever you run it. Without a Global
+Administrator the command prints a consent link to send to one. It writes `a365.generated.config.json`; keep it
+out of git, it holds a secret. Note from it, or from the Entra admin center:
+
+| Value | Where | Variable |
+|---|---|---|
+| Tenant id | Entra → Overview | `STABIA_A365_TENANT_ID` |
+| Blueprint app id | `agentBlueprintId` | `STABIA_A365_BLUEPRINT_ID` **and** `STABIA_A365_CLIENT_ID` |
+| Blueprint secret | `a365 setup blueprint --show-secret` | `STABIA_A365_CLIENT_SECRET` |
+| Agent identity app id | the agent identity in Entra | `STABIA_A365_AGENT_ID` |
+| Your object id | Entra → Users → you | `STABIA_A365_USER_ID` |
+
+When client and blueprint are the same and the agent id differs, Stabia gets the agent identity's token through
+the blueprint by itself. A plain app registration works too: its id is both `CLIENT_ID` and `AGENT_ID`, and it needs
+the `Agent365.Observability.OtelWrite` application permission with admin consent. A certificate can replace the
+secret: `STABIA_A365_CLIENT_CERT_PATH` (`.pfx` or `.pem`) and `STABIA_A365_CLIENT_CERT_PASSWORD`.
+
+### 3. Turn it on
+
+PowerShell:
+
+```powershell
+$env:STABIA_A365 = "1"
+$env:STABIA_A365_TENANT_ID = "<tenant>"
+$env:STABIA_A365_BLUEPRINT_ID = "<blueprint app id>"
+$env:STABIA_A365_CLIENT_ID = "<blueprint app id>"
+$env:STABIA_A365_CLIENT_SECRET = "<secret>"
+$env:STABIA_A365_AGENT_ID = "<agent identity app id>"
+$env:STABIA_A365_USER_ID = "<your object id>"
+stabia
+```
+
+On Linux and macOS use `export NAME=value`. `/a365`, or `stabia a365`, says what is on and the last problem. To try
+it with no account, set `STABIA_A365=1` and `STABIA_A365_EXPORT=file`: the spans go to `~/.stabia/logs/telemetry.jsonl`.
+
+### 4. See the activity
+
+Run a task, then open [admin.cloud.microsoft → Agents → All agents](https://admin.cloud.microsoft/#/agents/all),
+pick the agent and its **Activity** tab. The same spans reach Microsoft Defender and Purview.
+
+### 5. MCP tools (optional)
+
+Approve the servers under the agent's **Permissions** in the admin center, then `$env:STABIA_A365_TOOLING = "1"`.
+Their tools are named `a365-…`.
+
+### 6. Let Agent 365 write to the agent (optional)
+
+```
+stabia a365 serve
+```
+
+It listens on `http://127.0.0.1:3978/api/messages`. Publish that through an HTTPS tunnel or a reverse proxy, then:
+
+```
+a365 setup blueprint --agent-name stabia --endpoint-only --messaging-endpoint https://<your-host>/api/messages
+a365 publish
+```
+
+1. In the [Teams Developer Portal](https://dev.teams.microsoft.com/tools) open
+   `agent-blueprint/<blueprint id>/configuration`: **Agent Type** = *API Based*, **Notification URL** = your
+   address, **Save**.
+2. Upload `manifest/manifest.zip` in the admin center: **Agents → All agents → Upload custom agent**.
+3. Request an instance from Teams and approve it under **Agents → Requested**.
+
+Allow 5–10 minutes after each step. `STABIA_A365_SERVE_FOLDER` is the folder it works in, `STABIA_A365_PORT` the
+port, `STABIA_A365_ALLOWED_SENDERS` who gets an answer.
+
+> ⚠️ Actions that need a permission are refused when a message comes from outside.
+> `STABIA_A365_SKIP_PERMISSIONS=1` allows them all: whoever can write to the agent can then run commands on the
+> machine.
+
+### Settings
+
+| Variable | Effect |
+|---|---|
+| `STABIA_A365_EXPORT` | `agent365` (default), `otlp` (with `STABIA_A365_OTLP_ENDPOINT`) or `file` |
+| `STABIA_A365_RECORD_CONTENT=1` | also send prompts, answers and tool arguments, after the privacy rules when on |
+| `STABIA_A365_AGENT_NAME` | the name shown (default `Stabia`) |
+| `STABIA_A365_AGENTIC_USER_ID`, `…_EMAIL` | the agent's own user, when it has one |
+
+The `KODINNCLI_A365*` names of Kodinn CLI work too. The secret is removed from the environment at start, so
+commands run by the agent do not see it.
 
 ## 🧩 Write a plugin
 

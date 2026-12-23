@@ -42,6 +42,33 @@ pub mod wasp;
 pub use app::{run, Options};
 pub use headless::{run as run_headless, Headless};
 pub use update::update;
+
+/// Keeps Agent 365's secrets to this process and starts its telemetry when it is asked for.
+pub fn start_a365() {
+    stabia_core::a365::take_secrets();
+    if let Some(problem) = stabia_core::a365::telemetry::start(stabia_core::a365::settings().clone(), &settings::home()) {
+        eprintln!("Stabia: {problem}");
+    }
+}
+
+/// Sends what is left of the telemetry before the program ends.
+pub async fn flush_a365() {
+    stabia_core::a365::telemetry::flush().await;
+}
+
+/// `stabia a365 [serve]`: what Agent 365 is set to do, or the endpoint it calls.
+pub async fn a365(words: &[String]) -> Result<(), String> {
+    use stabia_core::a365::server;
+    match words.first().map(String::as_str) {
+        None | Some("status") => println!("{}", stabia_core::a365::settings().describe()),
+        Some("serve") => {
+            let serve = server::Serve::from(|name| std::env::var(name).ok());
+            server::run(stabia_core::a365::settings().clone(), serve).await?;
+        }
+        Some(other) => return Err(format!("'{other}': stabia a365 [status|serve]")),
+    }
+    Ok(())
+}
 pub use overrides::{set as set_overrides, Overrides};
 
 /// `--trust`: the current folder is the user's.
