@@ -20,10 +20,13 @@ pub const REPOSITORY: &str = "convaiinnovations/laya";
 /// name, folder in the repository, what it is.
 pub const MODELS: [(&str, &str, &str); 3] = [
     ("typed-decisions", "typed-decisions", "English, typed decisions, ~850 MB"),
-    ("multilingual", "multilingual", "many languages, ~650 MB; DesireeIA 0.4.9 does not load its tokenizer"),
+    ("multilingual", "multilingual", "many languages (Italian, Chinese, Arabic…), ~650 MB"),
     ("base", "", "English, ~850 MB"),
 ];
-const FILES: [&str; 4] = ["rl_agent_config.json", "encoder/config.json", "tokenizer/tokenizer.json", "model.safetensors"];
+const FILES: [&str; 5] = ["rl_agent_config.json", "encoder/config.json", "tokenizer/tokenizer.json", TOKENIZER_CONFIG, "model.safetensors"];
+/// Names the special tokens. The multilingual tokenizer does not load without it; the English one does,
+/// so a copy downloaded before it was fetched still counts as installed.
+const TOKENIZER_CONFIG: &str = "tokenizer/tokenizer_config.json";
 pub const LEVELS: [&str; 5] = ["none", "low", "medium", "high", "critical"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,7 +74,7 @@ pub fn folder(home: &Path, model: &str) -> PathBuf {
 }
 
 pub fn installed(home: &Path, model: &str) -> bool {
-    FILES.iter().all(|f| folder(home, model).join(f).is_file())
+    FILES.iter().filter(|f| **f != TOKENIZER_CONFIG || model == "multilingual").all(|f| folder(home, model).join(f).is_file())
 }
 
 /// Fetches a checkpoint; `progress` hears of each file and every 100 MB.
