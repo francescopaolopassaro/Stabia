@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3
+
+- New identity: the bee emblem and the STABIA wordmark replace the helmeted wasp mascot.
+- New entrance: the emblem appears and glyphs fly in to form the name (`/intro` shows it again).
+- A new look: dark backdrops and accents that run from yellow to blue, the white emblem top left, plain panel buttons.
+- New README header, screenshots, demo animation and VS Code icons.
+
 ## 0.1.2
 
 - A VS Code extension (`vscode-extension/`): chat with formatted answers, approvals with the

@@ -17,6 +17,8 @@ mod prompts;
 mod sessions;
 mod status;
 mod update;
+mod logo;
+mod paint;
 mod theme;
 mod vim;
 mod usage;
@@ -37,7 +39,6 @@ mod serve;
 mod work;
 mod settings;
 mod view;
-pub mod wasp;
 
 pub use app::{run, Options};
 pub use headless::{run as run_headless, Headless};

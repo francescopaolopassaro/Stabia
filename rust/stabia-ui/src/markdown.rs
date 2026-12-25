@@ -3,7 +3,7 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::view::{style, wrap, MUTED, SKY, YELLOW};
+use crate::view::{style, wrap, MUTED, SOFT, ACCENT};
 
 /// Splits `**bold**` and `` `code` `` into styled spans, dropping the marks.
 fn inline(row: &str, base: Style, bold: &mut bool, code: &mut bool) -> Vec<Span<'static>> {
@@ -11,7 +11,7 @@ fn inline(row: &str, base: Style, bold: &mut bool, code: &mut bool) -> Vec<Span<
     let mut current = String::new();
     let mut chars = row.chars().peekable();
     let look = |bold: bool, code: bool| {
-        let style_ = if code { base.patch(style(SKY)) } else { base };
+        let style_ = if code { base.patch(style(SOFT)) } else { base };
         if bold {
             style_.add_modifier(Modifier::BOLD)
         } else {
@@ -53,7 +53,7 @@ pub(crate) fn render(text: &str, width: usize) -> Vec<Vec<Span<'static>>> {
         }
         if fenced {
             for row in wrap(line, width.saturating_sub(2)) {
-                rows.push(vec![Span::styled("│ ", style(MUTED)), Span::styled(row, style(YELLOW))]);
+                rows.push(vec![Span::styled("│ ", style(MUTED)), Span::styled(row, style(ACCENT))]);
             }
             continue;
         }
@@ -67,7 +67,7 @@ pub(crate) fn render(text: &str, width: usize) -> Vec<Vec<Span<'static>>> {
                 None => line.to_string(),
             }
         };
-        let base = if heading { style(SKY).add_modifier(Modifier::BOLD) } else { Style::new() };
+        let base = if heading { style(SOFT).add_modifier(Modifier::BOLD) } else { Style::new() };
         let (mut bold, mut code) = (false, false);
         for row in wrap(&shown, width) {
             rows.push(inline(&row, base, &mut bold, &mut code));

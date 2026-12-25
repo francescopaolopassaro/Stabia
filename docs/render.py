@@ -19,7 +19,7 @@ fonts = Path("C:/Windows/Fonts")
 text_font = ImageFont.truetype(str(fonts / "CascadiaMono.ttf"), 16)
 symbol_font = ImageFont.truetype(str(fonts / "seguisym.ttf"), 14)
 # Shapes and dingbats the text font lacks are drawn with the symbol font.
-SYMBOLS = set("✻◈▣❋◎◔◷▮❯◉⇊◆⇄✦≡✓✗☒☐▶●○✢✳✶✽⏺⎿⏵⏸✉⚠❖■□◇◌")
+SYMBOLS = set("⇧✻◈▣❋◎◔◷▮❯◉⇊◆⇄✦≡✓✗☒☐▶●○✢✳✶✽⏺⎿⏵⏸✉⚠❖■□◇◌")
 
 
 def draw(cells):
@@ -42,6 +42,14 @@ def draw(cells):
             pen.rectangle([x, y + CH // 2, x + CW - 1, y + CH - 1], fill=colour)
         elif symbol == "█":
             pen.rectangle([x, y, x + CW - 1, y + CH - 1], fill=colour)
+        elif symbol in "▌▐" or "\U0001fb00" <= symbol <= "\U0001fb3b":
+            # The 2 x 3 blocks, drawn so that no font has to have them.
+            n = ord(symbol) - 0x1FB00
+            bits = 21 if symbol == "▌" else 42 if symbol == "▐" else n + 1 + (n >= 20) + (n >= 40)
+            for i in range(6):
+                if bits >> i & 1:
+                    px, py = x + i % 2 * CW // 2, y + i // 2 * CH // 3
+                    pen.rectangle([px, py, px + CW // 2 - 1, py + CH // 3 - 1], fill=colour)
         elif symbol == "─":
             pen.line([x, y + CH // 2, x + CW, y + CH // 2], fill=colour)
         elif symbol == "│":
@@ -56,7 +64,7 @@ for frame in data["frames"]:
     image = draw(frame["cells"])
     if frame["name"]:
         image.save(out / f"{frame['name']}.png", optimize=True)
-    images.append(image.convert("P", palette=Image.ADAPTIVE, colors=128))
+    images.append(image.convert("P", palette=Image.ADAPTIVE, colors=255, dither=Image.Dither.NONE))
     times.append(frame["ms"])
 images[0].save(out / "demo.gif", save_all=True, append_images=images[1:], duration=times, loop=0, optimize=True)
 for file in sorted(out.iterdir()):

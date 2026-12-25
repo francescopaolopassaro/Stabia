@@ -48,7 +48,7 @@ pub const MENU: &[(&str, &str)] = &[
     ("/mcp", "MCP servers"),
     ("/hooks", "commands run around tools"),
     ("/update", "install the latest version"),
-    ("/wasp", "see the entrance again"),
+    ("/intro", "see the entrance again"),
     ("/think", "how hard the model thinks"),
     ("/fast", "answer sooner"),
     ("/stats", "tokens, models, projects, tools"),
@@ -185,7 +185,7 @@ Commands
   /ops [list|run]           servers, containers, builds, databases, cloud: guided
   /failover [set a,b|off]   providers tried when the one in use fails
   /errors [clear] · /unload · /decisionmodels [download NAME]
-  /wasp                     see the entrance again
+  /intro                    see the entrance again
   /quit
 Keys
   Enter send (while it works: the message is read at the next step) · Alt+Enter new line · Up/Down history · PageUp/PageDown scroll
@@ -283,7 +283,7 @@ pub(crate) fn run(app: &mut App, line: &str) {
         "/plugin" => run(app, &format!("/plugins{}", &line[command.len()..])),
         "/caveman" => run(app, &format!("/squeeze{}", &line[command.len()..])),
         "/model" => model(app, &rest),
-        "/wasp" => app.replay_intro(),
+        "/intro" => app.replay_intro(),
         "/dock" => match Tab::ALL.into_iter().find(|t| t.name().eq_ignore_ascii_case(&first)) {
             Some(tab) => {
                 app.act(crate::app::Action::Dock(tab));

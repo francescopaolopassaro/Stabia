@@ -1,4 +1,4 @@
-//! Drawing: the entrance, the header with the wasp, the transcript, the input and approvals.
+//! Drawing: the entrance, the header with the emblem, the transcript, the input and approvals.
 
 use std::time::Duration;
 
@@ -13,17 +13,20 @@ use stabia_core::permissions::{EditMode, TrustState};
 
 use crate::app::{Action, App, Entry, Mode};
 use crate::dock;
+use crate::logo::{self, Art};
 use crate::markdown;
-use crate::wasp::{self, Mood, Pose};
 
-const FLY: Duration = Duration::from_millis(2200);
-const SHRINK: Duration = Duration::from_millis(800);
-pub(crate) const INTRO: Duration = Duration::from_millis(3000);
+pub(crate) const INTRO: Duration = Duration::from_millis(3200);
 
-pub(crate) const YELLOW: Color = Color::Rgb(250, 204, 21);
-pub(crate) const BLUE: Color = Color::Rgb(59, 130, 246);
-pub(crate) const SKY: Color = Color::Rgb(96, 165, 250);
-pub(crate) const MUTED: Color = Color::Rgb(120, 132, 156);
+/// The one accent.
+pub(crate) const ACCENT: Color = Color::Rgb(245, 184, 46);
+/// Borders and rules.
+pub(crate) const LINE: Color = Color::Rgb(70, 77, 90);
+pub(crate) const SOFT: Color = Color::Rgb(178, 188, 206);
+pub(crate) const MUTED: Color = Color::Rgb(128, 140, 166);
+/// Behind the buttons and behind what the user said; `paint` tints both.
+pub(crate) const CHIP: Color = Color::Rgb(34, 39, 48);
+pub(crate) const SAID: Color = Color::Rgb(45, 50, 62);
 pub(crate) const GREEN: Color = Color::Rgb(110, 200, 130);
 pub(crate) const RED: Color = Color::Rgb(240, 110, 100);
 const VIOLET: Color = Color::Rgb(175, 135, 255);
@@ -90,14 +93,14 @@ fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
                     let fill = width.saturating_sub(Span::raw(row.as_str()).width() + 2);
                     lines.push(Line::styled(
                         format!("{mark}{row}{}", " ".repeat(fill)),
-                        Style::new().fg(Color::Rgb(220, 224, 232)).bg(Color::Rgb(45, 50, 62)),
+                        Style::new().fg(Color::Rgb(220, 224, 232)).bg(SAID),
                     ));
                 }
             }
             Entry::Assistant(t) => {
                 for (i, row) in markdown::render(t.trim_end(), width.saturating_sub(2)).into_iter().enumerate() {
                     let mark = if i == 0 { "⏺ " } else { "  " };
-                    lines.push(markdown::line(Span::styled(mark, style(YELLOW)), row));
+                    lines.push(markdown::line(Span::styled(mark, style(ACCENT)), row));
                 }
             }
             Entry::Thinking(t) => {
@@ -109,7 +112,7 @@ fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
             }
             Entry::Tool { title, ok, output, diff, .. } => {
                 let color = match ok {
-                    None => SKY,
+                    None => SOFT,
                     Some(true) => GREEN,
                     Some(false) => RED,
                 };
@@ -144,7 +147,7 @@ fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
                 }
             }
             Entry::Notice(t) => block(&mut lines, "  ⎿", t, style(MUTED), width),
-            Entry::Info(t) => block(&mut lines, "●", t, style(SKY), width),
+            Entry::Info(t) => block(&mut lines, "●", t, style(SOFT), width),
             Entry::Error(t) => block(&mut lines, "✗", t, style(RED), width),
         }
         lines.push(Line::default());
@@ -152,12 +155,19 @@ fn transcript(app: &App, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-/// Where the wasp lives once the entrance is over: the top left corner.
-fn avatar(area: Rect) -> Option<Rect> {
-    (area.width >= 60 && area.height >= 22).then(|| Rect::new(area.x, area.y, AVATAR.0, AVATAR.1))
+/// Where the emblem lives: the top left corner.
+fn emblem(area: Rect) -> Option<Rect> {
+    (area.width >= 60 && area.height >= 22).then(|| Rect::new(area.x + 1, area.y, EMBLEM.0, EMBLEM.1))
 }
 
-const AVATAR: (u16, u16) = (16, 7);
+const EMBLEM: (u16, u16) = (13, 5);
+
+#[derive(Clone, Copy)]
+enum Mood {
+    Idle,
+    Working,
+    Waiting,
+}
 
 fn mood(app: &App) -> Mood {
     if !app.asks.is_empty() || !app.questions.is_empty() || app.mode != Mode::Chat && !app.working {
@@ -169,140 +179,99 @@ fn mood(app: &App) -> Mood {
     }
 }
 
-fn pose(app: &App) -> Pose {
-    Pose { time: app.started.elapsed().as_secs_f32(), mood: mood(app) }
+const MOTTO: &str = "your coding agent, on your terms";
+
+/// Rows of the welcome around the emblem: the gap, the name, the motto and the tips.
+const AROUND: u16 = 11;
+/// The smallest and the largest emblem of the welcome.
+const SMALL: u16 = 6;
+const LARGE: u16 = 10;
+
+/// Where the emblem, the name and the motto row go on the welcome; the entrance uses the same
+/// places, so that the screen does not jump when it ends. `taken` rows at the top have notices.
+fn welcome_places(area: Rect, taken: u16) -> (Option<Rect>, Rect, u16) {
+    let room = area.height.saturating_sub(taken);
+    let tall = room.saturating_sub(AROUND).min(LARGE);
+    let big = area.width >= 60 && tall >= SMALL;
+    let word_width = area.width.saturating_sub(4).min(52);
+    let height = if big { tall + AROUND } else { AROUND };
+    // In the middle, moved down only as far as the notices ask.
+    let spare = area.height.saturating_sub(height);
+    let top = area.y + (spare / 2).max(taken.min(spare));
+    let mark = big.then(|| Rect::new(area.x + (area.width - 30) / 2, top, 30, tall));
+    let y = if big { top + tall + 1 } else { top };
+    let word = Rect::new(area.x + (area.width - word_width) / 2, y, word_width, 3).intersection(area);
+    (mark, word, y + 4)
 }
 
-/// 5 x 5 letters of the name.
-const LETTERS: [[u8; 5]; 6] = [
-    [0b01111, 0b10000, 0b01110, 0b00001, 0b11110], // S
-    [0b11111, 0b00100, 0b00100, 0b00100, 0b00100], // T
-    [0b01110, 0b10001, 0b11111, 0b10001, 0b10001], // A
-    [0b11110, 0b10001, 0b11110, 0b10001, 0b11110], // B
-    [0b11111, 0b00100, 0b00100, 0b00100, 0b11111], // I
-    [0b01110, 0b10001, 0b11111, 0b10001, 0b10001], // A
-];
-
-/// Draws STABIA; returns the rows used.
-fn name(frame: &mut Frame, area: Rect, y: u16) -> u16 {
-    let scale: u16 = if area.width >= 76 && area.height >= 36 { 2 } else { 1 };
-    let width = 35 * scale;
-    if area.width < width {
-        frame.render_widget(Paragraph::new("STABIA").style(style(YELLOW)).centered(), Rect::new(area.x, y, area.width, 1));
-        return 1;
-    }
-    let left = area.x + (area.width - width) / 2;
-    let height = 5 * scale;
-    let lit = |x: u16, py: u16| {
-        let (letter, column, row) = (x / (6 * scale), (x % (6 * scale)) / scale, py / scale);
-        (py < height && column < 5 && LETTERS[usize::from(letter)][usize::from(row)] & (0b10000 >> column) != 0)
-            .then(|| {
-                // White, a little softer at the bottom.
-                if py * 2 >= height { [214, 222, 236] } else { [255, 255, 255] }
-            })
-    };
-    let rows = height.div_ceil(2);
-    for row in 0..rows {
-        for x in 0..width {
-            if y + row < area.bottom() {
-                wasp::put_pixels(frame.buffer_mut(), left + x, y + row, lit(x, row * 2), lit(x, row * 2 + 1));
-            }
-        }
-    }
-    rows
+/// The rows of the header with its rule, and of its menu, beside what is `left` of them.
+fn top_rows(app: &App, area: Rect, left: u16) -> (u16, u16, u16) {
+    let title = if area.height >= 16 { 4 } else { 2 };
+    let chips = dock::menu_height(app, area.width.saturating_sub(left)).min(area.height / 4);
+    let tall = emblem(area).map_or(0, |c| c.height).max(title + chips);
+    (title, chips, tall + u16::from(area.height >= 24))
 }
 
-/// Full screen: the wasp flies in, then the name appears.
+/// One centred row, if it is inside `area`.
+fn centred(frame: &mut Frame, area: Rect, y: u16, line: Line<'static>) {
+    frame.render_widget(Paragraph::new(line).centered(), Rect::new(area.x, y, area.width, 1).intersection(area));
+}
+
+fn motto() -> Line<'static> {
+    Line::styled(MOTTO, style(MUTED).add_modifier(Modifier::ITALIC))
+}
+
+/// Full screen: the emblem appears, glyphs fly in to form the name, then a line and the motto.
 fn entrance(frame: &mut Frame, app: &App, elapsed: Duration) {
     let area = frame.area();
-    let title = if area.height >= 36 && area.width >= 76 { 8 } else { 5 };
-    let stage = Rect::new(area.x, area.y, area.width, area.height.saturating_sub(title));
-    let t = (elapsed.as_secs_f32() / 1.4).min(1.0);
-    let ease = 1.0 - (1.0 - t).powi(3);
-    // From the left edge to the middle, bobbing less and less.
-    let away = ((1.0 - ease) * f32::from(area.width) * 0.6) as u16;
-    let bob = ((elapsed.as_secs_f32() * 14.0).sin() * (1.0 - ease) * 3.0).round() as i32;
-    let mut at = stage;
-    at.width = stage.width.saturating_sub(away);
-    at.y = (i32::from(stage.y) + bob).max(0) as u16;
-    at = at.intersection(area);
-    wasp::render(frame.buffer_mut(), at, wasp::WHOLE, Pose { mood: Mood::Idle, ..pose(app) });
-    if elapsed > Duration::from_millis(900) {
-        let y = stage.bottom();
-        let rows = name(frame, area, y);
-        let under = Rect::new(area.x, y + rows + 1, area.width, 1).intersection(area);
-        let payoff = Line::from(vec![
-            Span::styled("━━━━━━  ", style(BLUE)),
-            Span::styled("I A   A G E N T", style(YELLOW).add_modifier(Modifier::BOLD)),
-            Span::styled("  ━━━━━━", style(BLUE)),
-        ]);
-        frame.render_widget(Paragraph::new(payoff).centered(), under);
+    // The room the conversation will have: under the header, over the input and the keys.
+    let (_, _, head) = top_rows(app, Rect { height: area.height.saturating_sub(1), ..area }, 1);
+    let room = Rect { y: area.y + head, height: area.height.saturating_sub(head + 6), ..area };
+    let (mark, word, under) = welcome_places(if room.height >= AROUND { room } else { area }, 0);
+    let seconds = elapsed.as_secs_f32();
+    if let Some(mark) = mark {
+        // It rises a little while it brightens.
+        let t = (seconds / 0.8).min(1.0);
+        let ease = 1.0 - (1.0 - t).powi(3);
+        let level = |to: f32| (14.0 + (to - 14.0) * ease) as u8;
+        let color = if t < 1.0 { Color::Rgb(level(245.0), level(247.0), level(250.0)) } else { logo::INK };
+        let rect = Rect { y: mark.y + ((1.0 - ease) * 3.0).round() as u16, ..mark };
+        logo::render(frame.buffer_mut(), Art::Mark, rect.intersection(area), color);
+    }
+    logo::assemble(frame.buffer_mut(), Art::Word, word, seconds - 0.4, ACCENT);
+    let grown = ((seconds - 2.0) / 0.4).clamp(0.0, 1.0);
+    if grown > 0.0 {
+        let line = "━".repeat((24.0 * grown) as usize);
+        centred(frame, area, under.saturating_sub(1), Line::styled(line, style(ACCENT)));
+    }
+    if seconds > 2.3 {
+        centred(frame, area, under, motto());
     }
 }
 
-fn between(from: Rect, to: Rect, t: f32) -> Rect {
-    let part = |a: u16, b: u16| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u16;
-    Rect::new(part(from.x, to.x), part(from.y, to.y), part(from.width, to.width), part(from.height, to.height))
-}
-
-/// The wasp on its way to the corner, over the interface.
-fn shrink(frame: &mut Frame, app: &App, elapsed: Duration) {
-    let area = frame.area();
-    let Some(corner) = avatar(area) else {
-        return;
-    };
-    let t = ((elapsed - FLY).as_secs_f32() / SHRINK.as_secs_f32()).min(1.0);
-    let t = t * t * (3.0 - 2.0 * t);
-    let start = Rect::new(area.x, area.y, area.width, area.height.saturating_sub(5));
-    let view = std::array::from_fn(|i| wasp::WHOLE[i] + (wasp::HEAD[i] - wasp::WHOLE[i]) * t);
-    let rect = between(start, corner, t).intersection(area);
-    wasp::render(frame.buffer_mut(), rect, view, Pose { mood: Mood::Idle, ..pose(app) });
-}
-
-/// The colour at `t` of the way from blue, through sky, to yellow.
-fn blend(t: f32) -> Color {
-    const STOPS: [[f32; 3]; 3] = [[59.0, 130.0, 246.0], [125.0, 211.0, 252.0], [250.0, 204.0, 21.0]];
-    let t = t.clamp(0.0, 1.0) * 2.0;
-    let (a, b, t) = if t < 1.0 { (STOPS[0], STOPS[1], t) } else { (STOPS[1], STOPS[2], t - 1.0) };
-    let mix = |i: usize| (a[i] + (b[i] - a[i]) * t) as u8;
-    Color::Rgb(mix(0), mix(1), mix(2))
-}
-
-/// Paints what is already drawn in `area` with that run of colours.
-fn gradient(buffer: &mut ratatui::buffer::Buffer, area: Rect) {
-    for x in area.left()..area.right() {
-        let color = blend(f32::from(x - area.x) / f32::from(area.width.max(2) - 1));
-        for y in area.top()..area.bottom() {
-            if let Some(cell) = buffer.cell_mut((x, y)) {
-                cell.set_fg(color);
-            }
-        }
-    }
-}
-
-/// What an empty conversation shows: the name and what to try.
-fn greeting(frame: &mut Frame, area: Rect) {
+/// What an empty conversation shows: the emblem, the name and what to try.
+fn greeting(frame: &mut Frame, area: Rect, taken: u16) {
     const TIPS: [(&str, &str); 4] = [
         ("Ask", "explain this project · fix the failing test · add a feature"),
         ("/", "every command, with completion"),
         ("⇧Tab", "ask → accept edits → plan → auto"),
         ("F2", "panels: tokens, tasks, swarm, privacy, models…"),
     ];
-    let big = area.width >= 40 && area.height >= 12;
-    let height = if big { 11 } else { TIPS.len() as u16 };
-    let top = area.y + area.height.saturating_sub(height) / 2;
-    let mut y = top;
-    if big {
-        y += name(frame, area, y) + 1;
-        let line = Line::styled("your coding agent, on your terms", style(MUTED).add_modifier(Modifier::ITALIC));
-        frame.render_widget(Paragraph::new(line).centered(), Rect::new(area.x, y, area.width, 1).intersection(area));
-        y += 2;
+    let mut y = area.y + area.height.saturating_sub(TIPS.len() as u16) / 2;
+    if area.width >= 40 && area.height >= 12 {
+        let (mark, word, under) = welcome_places(area, taken);
+        if let Some(mark) = mark {
+            logo::render(frame.buffer_mut(), Art::Mark, mark, logo::INK);
+        }
+        logo::render(frame.buffer_mut(), Art::Word, word, logo::INK);
+        centred(frame, area, under, motto());
+        y = under + 2;
     }
     let widest = TIPS.iter().map(|t| t.1.chars().count()).max().unwrap_or(0) as u16 + 8;
     let left = area.x + area.width.saturating_sub(widest) / 2;
     for (key, what) in TIPS {
         let line = Line::from(vec![
-            Span::styled(format!("{key:>5}  "), style(YELLOW).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("{key:>5}  "), style(ACCENT).add_modifier(Modifier::BOLD)),
             Span::styled(what, style(MUTED)),
         ]);
         frame.render_widget(Paragraph::new(line), Rect::new(left, y, widest, 1).intersection(area));
@@ -310,39 +279,36 @@ fn greeting(frame: &mut Frame, area: Rect) {
     }
 }
 
-/// The two lines beside the wasp: who answers, and where.
+/// The rows beside the emblem: the name, who answers, and where.
 fn header(frame: &mut Frame, app: &App, area: Rect) {
-    let outline = Block::bordered().border_type(BorderType::Rounded);
-    let framed = area.height >= 4;
-    let inner = if framed { outline.inner(area) } else { area };
-    if framed {
-        frame.render_widget(outline, area);
-        gradient(frame.buffer_mut(), area);
-    }
-    let white = Style::new().fg(Color::White).add_modifier(Modifier::BOLD);
     let (word, color) = match mood(app) {
-        Mood::Idle => (" ready ", GREEN),
-        Mood::Working => (" working ", SKY),
-        Mood::Waiting => (" your turn ", YELLOW),
+        Mood::Idle => ("● ready", GREEN),
+        Mood::Working => ("● working", SOFT),
+        Mood::Waiting => ("● your turn", ACCENT),
     };
+    let bold = |color| style(color).add_modifier(Modifier::BOLD);
     let first = Line::from(vec![
-        Span::styled(" ✻ STABIA", white),
-        Span::styled("  IA AGENT", white),
-        Span::styled(format!("   {} · {}", app.provider_name, app.model), style(SKY)),
+        Span::styled("S T A B ", bold(logo::INK)),
+        Span::styled("I A", bold(logo::INK)),
+        Span::styled(format!("    {} · {}", app.provider_name, app.model), style(SOFT)),
     ]);
-    let room = Rect { width: inner.width.saturating_sub(word.len() as u16 + 1), ..inner };
-    let version = concat!(" v", env!("CARGO_PKG_VERSION"), "  ");
+    let chip = word.chars().count() as u16;
+    let room = Rect { width: area.width.saturating_sub(chip + 2), ..area };
+    let version = concat!("v", env!("CARGO_PKG_VERSION"), "  ·");
     let second = Line::from(vec![
-        Span::styled(version, style(YELLOW)),
+        Span::styled(version, style(MUTED)),
         Span::styled(
             where_and_help(&app.policy.root().display().to_string(), usize::from(room.width).saturating_sub(version.len())),
             style(MUTED),
         ),
     ]);
-    frame.render_widget(Paragraph::new(vec![first, second]), room);
-    if inner.width > 40 && inner.height > 0 {
-        let chip = Rect::new(inner.right() - word.len() as u16 - 1, inner.y, word.len() as u16, 1);
-        frame.render_widget(Paragraph::new(Span::styled(word, Style::new().fg(Color::Black).bg(color))), chip);
+    // A row of air above, when there is height for it.
+    let air = u16::from(area.height >= 4);
+    let lines = Rect { y: room.y + air, height: room.height.saturating_sub(air).min(2), ..room };
+    frame.render_widget(Paragraph::new(vec![first, second]), lines);
+    if area.width > 40 && lines.height > 0 {
+        let at = Rect::new(area.right() - chip - 1, lines.y, chip, 1);
+        frame.render_widget(Paragraph::new(Span::styled(word, style(color))), at);
     }
 }
 
@@ -362,9 +328,9 @@ fn tab_bar(frame: &mut Frame, app: &mut App, area: Rect) {
         let title = if chat.title.is_empty() { &chat.model } else { &chat.title };
         let title: String = clean(title).chars().take(18).collect();
         let look = if i == app.active {
-            Style::new().fg(Color::Black).bg(chat.color.map_or(YELLOW, tint)).add_modifier(Modifier::BOLD)
+            Style::new().fg(Color::Black).bg(chat.color.map_or(ACCENT, tint)).add_modifier(Modifier::BOLD)
         } else {
-            style(chat.color.map_or(SKY, tint))
+            style(chat.color.map_or(SOFT, tint))
         };
         let label = format!(" {} {state} {title} ", i + 1);
         let width = Span::raw(label.as_str()).width() as u16;
@@ -381,7 +347,7 @@ fn tab_bar(frame: &mut Frame, app: &mut App, area: Rect) {
 
 /// The colours `/color` offers, in its order.
 fn tint(at: usize) -> Color {
-    [YELLOW, Color::Blue, GREEN, Color::Red, Color::Magenta, Color::Cyan, Color::White][at % 7]
+    [ACCENT, Color::Blue, GREEN, Color::Red, Color::Magenta, Color::Cyan, Color::White][at % 7]
 }
 
 /// The function keys, which can also be clicked.
@@ -402,7 +368,7 @@ fn keys_bar(frame: &mut Frame, app: &mut App, area: Rect) {
         }
         let rect = Rect::new(x, area.y, width, 1);
         let line = Line::from(vec![
-            Span::styled(key.to_string(), style(YELLOW).add_modifier(Modifier::BOLD)),
+            Span::styled(key.to_string(), style(logo::INK).add_modifier(Modifier::BOLD)),
             Span::styled(format!(" {label} "), look),
         ]);
         frame.render_widget(Paragraph::new(line), rect);
@@ -410,7 +376,7 @@ fn keys_bar(frame: &mut Frame, app: &mut App, area: Rect) {
         x += width;
     };
     for (n, label) in KEYS {
-        let look = Style::new().fg(Color::Rgb(170, 182, 204));
+        let look = style(MUTED);
         put(frame, app, &format!("F{n}"), label, look, Action::Key(n));
     }
     for (label, on, action) in guards {
@@ -480,7 +446,7 @@ fn mode_line(mode: EditMode) -> (&'static str, Color) {
         EditMode::AlwaysAsk => ("? for shortcuts · shift+tab to cycle modes", MUTED),
         EditMode::AcceptEdits => ("⏵⏵ accept edits on (shift+tab to cycle)", VIOLET),
         EditMode::Plan => ("⏸ plan mode on (shift+tab to cycle)", TEAL),
-        EditMode::Auto => ("⏵⏵ auto mode on (shift+tab to cycle)", YELLOW),
+        EditMode::Auto => ("⏵⏵ auto mode on (shift+tab to cycle)", ACCENT),
     }
 }
 
@@ -494,7 +460,7 @@ fn branch(root: &std::path::Path) -> String {
 
 fn working(app: &App) -> Line<'static> {
     if !app.asks.is_empty() || !app.questions.is_empty() {
-        return Line::styled("✻ Waiting for your answer…", style(YELLOW));
+        return Line::styled("✻ Waiting for your answer…", style(ACCENT));
     }
     if app.busy() {
         let star = ["·", "✢", "✳", "✶", "✻", "✽"];
@@ -505,7 +471,7 @@ fn working(app: &App) -> Line<'static> {
             String::new()
         };
         return Line::from(vec![
-            Span::styled(format!("{} Buzzing…", star[beat]), style(YELLOW)),
+            Span::styled(format!("{} Buzzing…", star[beat]), style(ACCENT)),
             Span::styled(format!(" ({since}esc to interrupt)"), style(MUTED)),
         ]);
     }
@@ -544,7 +510,7 @@ fn approval(frame: &mut Frame, app: &App, column: Rect, above: u16) {
     }
     let mut choices = vec![Line::raw(" Do you want to proceed?")];
     for (i, (label, _)) in ask.choices().into_iter().enumerate() {
-        let (mark, look) = if i == ask.selected { ("❯", style(SKY)) } else { (" ", Style::new()) };
+        let (mark, look) = if i == ask.selected { ("❯", style(SOFT)) } else { (" ", Style::new()) };
         let label = clean(&label).replace('\n', " ");
         choices.push(Line::styled(format!(" {mark} {}. {label}", i + 1), look));
     }
@@ -554,7 +520,7 @@ fn approval(frame: &mut Frame, app: &App, column: Rect, above: u16) {
     let rect = Rect::new(column.x, above.saturating_sub(height), width, height);
     let frame_block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(style(YELLOW))
+        .border_style(style(ACCENT))
         .title(match app.chats.iter().position(|c| c.id == ask.chat) {
             Some(at) if app.chats.len() > 1 => format!(" Tab {}: allow {:?}? ", at + 1, ask.request.kind),
             _ => format!(" Allow {:?}? ", ask.request.kind),
@@ -586,7 +552,7 @@ fn question(frame: &mut Frame, app: &App, column: Rect, above: u16) {
         .iter()
         .enumerate()
         .map(|(i, option)| {
-            let (mark, look) = if i == question.selected { ("❯", style(SKY)) } else { (" ", Style::new()) };
+            let (mark, look) = if i == question.selected { ("❯", style(SOFT)) } else { (" ", Style::new()) };
             Line::styled(format!(" {mark} {}. {}", i + 1, clean(option).replace('\n', " ")), look)
         })
         .collect();
@@ -596,7 +562,7 @@ fn question(frame: &mut Frame, app: &App, column: Rect, above: u16) {
     let rect = Rect::new(column.x, above.saturating_sub(height), column.width, height);
     let outline = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(style(YELLOW))
+        .border_style(style(ACCENT))
         .title(" Stabia asks ");
     let inner = outline.inner(rect);
     frame.render_widget(Clear, rect);
@@ -621,7 +587,7 @@ fn menu(frame: &mut Frame, app: &App, column: Rect, above: u16) {
         .enumerate()
         .skip(first)
         .map(|(i, row)| {
-            let look = if i == chosen { style(SKY) } else { style(MUTED) };
+            let look = if i == chosen { style(SOFT) } else { style(MUTED) };
             Line::styled(format!("  {}", row.shown), look)
         })
         .collect();
@@ -640,9 +606,9 @@ fn composer(frame: &mut Frame, app: &App, area: Rect) {
         Mode::UseRouter => " Use Free Router? · Enter or y: yes · n: no ",
     };
     let border = match (&app.mode, app.policy.edits()) {
-        (Mode::Chat, EditMode::AlwaysAsk) => MUTED,
+        (Mode::Chat, EditMode::AlwaysAsk) => LINE,
         (Mode::Chat, mode) => mode_line(mode).1,
-        _ => YELLOW,
+        _ => ACCENT,
     };
     let outline = Block::bordered().border_type(BorderType::Rounded).border_style(style(border)).title(title);
     let mut inner = outline.inner(area);
@@ -650,7 +616,7 @@ fn composer(frame: &mut Frame, app: &App, area: Rect) {
     if inner.width < 6 || inner.height == 0 {
         return;
     }
-    frame.render_widget(Paragraph::new(Line::styled(" ❯ ", style(YELLOW).add_modifier(Modifier::BOLD))), inner);
+    frame.render_widget(Paragraph::new(Line::styled(" ❯ ", style(ACCENT).add_modifier(Modifier::BOLD))), inner);
     inner.x += 3;
     inner.width -= 3;
     let width = usize::from(inner.width - 1);
@@ -693,23 +659,28 @@ fn composer(frame: &mut Frame, app: &App, area: Rect) {
     }
 }
 
-fn interface(frame: &mut Frame, app: &mut App, with_avatar: bool) {
+fn interface(frame: &mut Frame, app: &mut App) {
     let full = frame.area();
     app.hits.clear();
     // The bottom row is for the function keys.
     let area = Rect { height: full.height.saturating_sub(1), ..full };
-    // The top: the wasp on the left, beside it the header and under that the menu of the panels.
-    let corner = avatar(area);
-    let left = corner.map_or(0, |c| c.width + 1);
-    let beside = Rect { x: area.x + left, width: area.width - left, ..area };
-    let title = if area.height >= 16 { 4 } else { 2 };
-    let chips = dock::menu_height(app, beside.width).min(area.height / 4);
-    // A row of air under the top, when there is room for it.
-    let head = corner.map_or(0, |c| c.height).max(title + chips) + u16::from(area.height >= 24);
+    let empty = !app.dock_shown && app.entries.iter().all(|e| matches!(e, Entry::Info(_) | Entry::Notice(_)));
+    // On the welcome the emblem is large in the middle, so the header goes without the small one.
+    let corner = emblem(area).filter(|_| !empty);
+    let left = corner.map_or(1, |c| c.width + 3);
+    let beside = Rect { x: area.x + left, width: area.width.saturating_sub(left), ..area };
+    let (title, chips, head) = top_rows(app, area, left);
+    app.band = head;
     header(frame, app, Rect { height: title.min(area.height), ..beside });
     dock::menu(frame, app, Rect { y: beside.y + title, height: chips, ..beside }.intersection(area));
-    if let Some(corner) = corner.filter(|_| with_avatar) {
-        wasp::render(frame.buffer_mut(), corner, wasp::HEAD, pose(app));
+    if let Some(corner) = corner {
+        logo::render(frame.buffer_mut(), Art::Mark, corner, logo::INK);
+    }
+    // A rule under the top, when there is room for it.
+    if area.height >= 24 {
+        let rule = "━".repeat(usize::from(area.width));
+        let at = Rect::new(area.x, area.y + head - 1, area.width, 1);
+        frame.render_widget(Paragraph::new(rule).style(style(LINE)), at);
     }
     let mut main = Rect { y: area.y + head, height: area.height.saturating_sub(head), ..area };
     if app.chats.len() > 1 {
@@ -730,12 +701,13 @@ fn interface(frame: &mut Frame, app: &mut App, with_avatar: bool) {
     let most = lines.len().saturating_sub(usize::from(middle.height));
     app.scroll = app.scroll.min(most);
     // The greeting stays only while what is written above it leaves it room.
-    let high = if middle.width >= 40 && middle.height >= 12 { 11 } else { 4 };
-    let clear = lines.len() <= usize::from(middle.height.saturating_sub(high) / 2);
+    let taken = lines.len();
+    let high = if middle.width >= 40 && middle.height >= 12 { usize::from(AROUND) } else { 4 };
+    let clear = taken + high <= usize::from(middle.height);
     let shown: Vec<Line> = lines.into_iter().skip(most - app.scroll).take(usize::from(middle.height)).collect();
     frame.render_widget(Paragraph::new(shown), middle);
-    if clear && app.entries.iter().all(|e| matches!(e, Entry::Info(_) | Entry::Notice(_))) && !app.dock_shown {
-        greeting(frame, middle);
+    if empty && clear {
+        greeting(frame, middle, taken as u16);
     }
     // An open panel takes the whole room of the conversation.
     if app.dock_shown {
@@ -803,12 +775,8 @@ fn viewing(frame: &mut Frame, viewer: &crate::parity::Viewer) {
 pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     let elapsed = app.intro.map(|t| t.elapsed()).filter(|e| *e < INTRO);
     match elapsed {
-        Some(elapsed) if elapsed < FLY => entrance(frame, app, elapsed),
-        Some(elapsed) => {
-            interface(frame, app, false);
-            shrink(frame, app, elapsed);
-        }
-        None => interface(frame, app, true),
+        Some(elapsed) => entrance(frame, app, elapsed),
+        None => interface(frame, app),
     }
     if let Some(panel) = app.git.as_mut() {
         let area = frame.area();
@@ -829,7 +797,13 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         panel.draw(frame, &app.router);
     }
     if elapsed.is_none() {
-        crate::theme::apply(app.settings.theme.as_deref().unwrap_or("default"), frame.buffer_mut());
+        let theme = app.settings.theme.as_deref().unwrap_or("default");
+    // The light theme has its own white backdrop.
+    if theme != "light" {
+        let band = if app.intro.is_some() { 0 } else { app.band };
+        crate::paint::apply(frame.buffer_mut(), band);
+    }
+    crate::theme::apply(theme, frame.buffer_mut());
     }
 }
 

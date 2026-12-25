@@ -36,7 +36,7 @@ struct Args {
     /// Take up the last conversation of this folder
     #[arg(short = 'c', long = "continue")]
     resume: bool,
-    /// Skip the entrance of the wasp
+    /// Skip the entrance animation
     #[arg(long)]
     no_intro: bool,
     /// Take up this conversation, by id (see /sessions)

@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 authors = ["Francesco Paolo Passaro"]
 license = "MIT"
@@ -83,7 +83,7 @@ azure_core = { version = "0.21" }
 azure_identity = { version = "0.21" }
 
 # --- Re-export of core crate for workspace members ---
-stabia-core = { path = "stabia-core", version = "0.1.2" }
+stabia-core = { path = "stabia-core", version = "0.1.3" }
 
 
 [profile.release]
@@ -94,7 +94,3 @@ codegen-units = 1
 
 [profile.dev]
 split-debuginfo = "unpacked"
-
-# The wasp is drawn pixel by pixel: unoptimised it stutters.
-[profile.dev.package.stabia-ui]
-opt-level = 3

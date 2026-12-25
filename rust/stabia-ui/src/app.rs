@@ -601,6 +601,8 @@ pub(crate) struct App {
     pub started: Instant,
     /// When the entrance began; `None` once over.
     pub intro: Option<Instant>,
+    /// The rows of the header, as last drawn.
+    pub band: u16,
     pub quit: bool,
     pub dock_tab: Tab,
     pub dock_shown: bool,
@@ -2227,6 +2229,7 @@ impl App {
             working: false,
             started: Instant::now(),
             intro: None,
+            band: 0,
             quit: false,
             dock_tab: Tab::Agent,
             dock_shown: false,
@@ -2478,7 +2481,7 @@ mod tests {
         let mut frames: Vec<serde_json::Value> = Vec::new();
         let start = Instant::now();
         let mut shoot = |app: &mut App, name: &str, hold: u64, frames: &mut Vec<serde_json::Value>| {
-            // The wasp moves with the time the program has run.
+            // What moves does so with the time the program has run.
             app.started = start - Duration::from_millis(frames.len() as u64 * 90);
             terminal.draw(|f| view::draw(f, app)).unwrap();
             let color = |c: ratatui::style::Color| match c {
@@ -2497,9 +2500,9 @@ mod tests {
             frames.push(serde_json::json!({"name": name, "ms": hold, "cells": cells}));
         };
 
-        for ms in (0..3000).step_by(150) {
+        for ms in (0..view::INTRO.as_millis() as u64).step_by(80) {
             app.intro = Some(Instant::now() - Duration::from_millis(ms));
-            shoot(&mut app, "", 150, &mut frames);
+            shoot(&mut app, "", 80, &mut frames);
         }
         app.intro = None;
         shoot(&mut app, "welcome", 1600, &mut frames);
@@ -2548,7 +2551,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_entrance_fills_the_screen_then_leaves_the_wasp_top_left() {
+    async fn the_entrance_fills_the_screen_then_leaves_the_emblem_top_left() {
         let (mut app, _rx) = app();
         for (w, h) in [(20, 6), (60, 18), (120, 40)] {
             for ms in [0, 1200, 2500, 2900] {
@@ -2556,9 +2559,9 @@ mod tests {
                 screen(&mut app, w, h);
             }
         }
-        app.intro = Some(Instant::now() - Duration::from_millis(1500));
+        app.intro = Some(Instant::now() - Duration::from_millis(2800));
         let shown = screen(&mut app, 120, 40);
-        assert!(shown.contains("I A   A G E N T") && !shown.contains("post fata"));
+        assert!(shown.contains("your coding agent, on your terms") && !shown.contains("S T A B"), "no header yet");
         app.intro = Some(Instant::now());
         press(&mut app, KeyCode::Enter);
         assert!(app.intro.is_some(), "the key that launched the program does not skip");
@@ -2566,12 +2569,22 @@ mod tests {
         press(&mut app, KeyCode::Char('x'));
         assert!(app.intro.is_none() && app.input.text.is_empty(), "the key only skips");
 
+        // Empty: the header is there and the emblem is large in the middle, not yet in the corner.
+        app.entries.clear();
+        let shown = screen(&mut app, 120, 32);
+        assert!(shown.contains("S T A B I A") && shown.contains("your coding agent"), "{shown}");
+        // The notices of the start do not take the emblem away.
+        app.info("This folder is not trusted yet: /trust yes to trust it.");
+        app.info("No free provider connected yet: type /freerouter to add one.");
+        let shown = screen(&mut app, 120, 32);
+        assert!(shown.contains("/freerouter") && shown.contains("your coding agent"), "{shown}");
+        app.entries.push(Entry::User("hello".into()));
         let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
         terminal.draw(|f| view::draw(f, &mut app)).unwrap();
         let buffer = terminal.backend().buffer();
-        let painted = |x: u16, y: u16| matches!(buffer[(x, y)].symbol(), "▀" | "▄");
-        assert!((0..16).any(|x| painted(x, 3)), "the avatar is on the left");
-        assert!((100..120).all(|x| !painted(x, 3)));
+        let painted = |x: u16, y: u16| buffer[(x, y)].symbol() != " ";
+        assert!((1..14).any(|x| painted(x, 2)), "the emblem is on the left");
+        assert!(screen(&mut app, 120, 40).contains("S T A B I A"));
     }
 
     #[tokio::test]

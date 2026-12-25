@@ -20,7 +20,7 @@ use stabia_core::permissions::{EditMode, PermissionKind, TrustState};
 
 use crate::app::{Action, App, Out};
 use crate::commands::mode_name;
-use crate::view::{clean, style, BLUE, GREEN, MUTED, RED, SKY, YELLOW};
+use crate::view::{clean, style, CHIP, LINE, GREEN, MUTED, RED, SOFT, ACCENT};
 
 const KEPT: usize = 60;
 
@@ -326,9 +326,9 @@ impl Page {
     fn head(&mut self, text: &str) {
         let rest = self.width.saturating_sub(text.chars().count() + 3);
         self.line(Line::from(vec![
-            Span::styled("▌", style(YELLOW)),
-            Span::styled(format!(" {text} "), style(SKY).add_modifier(Modifier::BOLD)),
-            Span::styled("─".repeat(rest), style(BLUE)),
+            Span::styled("▌", style(ACCENT)),
+            Span::styled(format!(" {text} "), style(SOFT).add_modifier(Modifier::BOLD)),
+            Span::styled("─".repeat(rest), style(LINE)),
         ]));
     }
 
@@ -359,9 +359,9 @@ impl Page {
         let part = part.clamp(0.0, 1.0);
         let full = (part * cells as f64).round() as usize;
         self.line(Line::from(vec![
-            Span::styled(" ▕", style(BLUE)),
+            Span::styled(" ▕", style(LINE)),
             Span::styled("█".repeat(full), style(color)),
-            Span::styled("░".repeat(cells - full), style(BLUE)),
+            Span::styled("░".repeat(cells - full), style(LINE)),
             Span::styled(format!("▏{:>3.0}%", part * 100.0), style(MUTED)),
         ]));
     }
@@ -374,7 +374,7 @@ impl Page {
             let full = (*value as usize * cells).div_ceil(most as usize);
             self.line(Line::from(vec![
                 Span::styled(format!(" {:<14} ", short(name, 14)), style(MUTED)),
-                Span::styled("▆".repeat(full), style(SKY)),
+                Span::styled("▆".repeat(full), style(SOFT)),
                 Span::raw(format!(" {value}")),
             ]));
         }
@@ -388,21 +388,21 @@ impl Page {
 
 fn agent(page: &mut Page, app: &App) {
     let (state, color) = if !app.asks.is_empty() {
-        ("● waiting for you", YELLOW)
+        ("● waiting for you", ACCENT)
     } else if app.busy() {
-        ("● working", SKY)
+        ("● working", SOFT)
     } else {
         ("● ready", GREEN)
     };
     let trust = match app.policy.trust() {
         TrustState::Trusted => ("trusted", GREEN),
         TrustState::Untrusted => ("not trusted", RED),
-        TrustState::Unknown => ("not decided", YELLOW),
+        TrustState::Unknown => ("not decided", ACCENT),
     };
     let stats = &app.stats;
     page.head("Now");
     page.pair("state", state, color);
-    page.pair("mode", mode_name(app.policy.edits()), SKY);
+    page.pair("mode", mode_name(app.policy.edits()), SOFT);
     page.pair("folder", trust.0, trust.1);
     page.pair("model", app.model.clone(), Color::Reset);
     page.gap();
@@ -436,14 +436,14 @@ fn permissions(page: &mut Page, app: &App) {
     page.head("Folder");
     page.note(&policy.root().display().to_string());
     let trusted = policy.trust() == TrustState::Trusted;
-    let (mark, color) = if trusted { ("◉", GREEN) } else { ("○", YELLOW) };
+    let (mark, color) = if trusted { ("◉", GREEN) } else { ("○", ACCENT) };
     page.button(mark, color, "trust this folder", Action::Trust(true));
     let (mark, color) = if policy.trust() == TrustState::Untrusted { ("◉", RED) } else { ("○", MUTED) };
     page.button(mark, color, "do not trust it", Action::Trust(false));
     page.gap();
     page.head("Allow in advance");
-    page.button("+", SKY, "reading this folder", Action::Allow(PermissionKind::FileRead));
-    page.button("+", SKY, "writing this folder", Action::Allow(PermissionKind::FileWrite));
+    page.button("+", SOFT, "reading this folder", Action::Allow(PermissionKind::FileRead));
+    page.button("+", SOFT, "writing this folder", Action::Allow(PermissionKind::FileWrite));
     let rules = policy.rules().rules_for(policy.root());
     page.gap();
     page.head(&format!("Granted rules · {}", rules.len()));
@@ -463,7 +463,7 @@ fn privacy(page: &mut Page, app: &App) {
     if !config.enabled {
         page.note("Off: everything is sent as it is.");
     }
-    page.pair("hidden", format!("{} values", app.shield.hidden()), YELLOW);
+    page.pair("hidden", format!("{} values", app.shield.hidden()), ACCENT);
     let kinds: Vec<(String, u64)> = app.shield.categories().into_iter().map(|(k, v)| (k, v as u64)).collect();
     page.bars(&kinds);
     page.gap();
@@ -474,7 +474,7 @@ fn privacy(page: &mut Page, app: &App) {
         page.button(mark, color, category, Action::PrivacyRule(category.to_string()));
     }
     for rule in &config.rules {
-        page.marked("■", SKY, &format!("{} (yours)", rule.category));
+        page.marked("■", SOFT, &format!("{} (yours)", rule.category));
     }
     page.gap();
     page.note("/privacy add NAME REGEX");
@@ -495,7 +495,7 @@ fn compress(page: &mut Page, app: &App) {
         CodeMode::Comments => "without comments",
         CodeMode::Skeleton => "outline only",
     };
-    page.button("◇", SKY, &format!("code read: {code}"), Action::Code);
+    page.button("◇", SOFT, &format!("code read: {code}"), Action::Code);
     page.gap();
     let saved = app.squeezer.saved();
     page.pair("saved", format!("{saved} chars ≈ {} tokens", saved / 4), GREEN);
@@ -504,7 +504,7 @@ fn compress(page: &mut Page, app: &App) {
     page.gap();
     page.head("Tools shortened");
     for tool in &config.tools {
-        page.marked("·", SKY, tool);
+        page.marked("·", SOFT, tool);
     }
     page.gap();
     page.note("compression.json · /squeeze reload");
@@ -512,11 +512,11 @@ fn compress(page: &mut Page, app: &App) {
 
 /// The project's tree: a click opens a folder, or a file in the editor.
 fn explorer(page: &mut Page, app: &App) {
-    page.button("▤", SKY, "open the editor (/edit)", Action::FilesPanel);
+    page.button("▤", SOFT, "open the editor (/edit)", Action::FilesPanel);
     page.gap();
     for entry in crate::files::tree::list(&app.root, &app.files.open) {
         let (mark, colour) = match entry.folder {
-            Some(_) => ("", YELLOW),
+            Some(_) => ("", ACCENT),
             None => ("", Color::Reset),
         };
         let action = match entry.folder {
@@ -533,7 +533,7 @@ fn sessions(page: &mut Page, app: &App) {
     for (i, chat) in app.chats.iter().enumerate() {
         let waiting = app.asks.iter().any(|a| a.chat == chat.id) || app.questions.iter().any(|q| q.chat == chat.id);
         let (mark, colour, state) = if waiting {
-            ("?", YELLOW, "waiting for you")
+            ("?", ACCENT, "waiting for you")
         } else if chat.agent.is_none() {
             ("●", GREEN, "working")
         } else {
@@ -560,7 +560,7 @@ fn git(page: &mut Page, app: &App) {
                 let colour = match change.mark {
                     '!' | 'D' => RED,
                     '?' | 'A' => GREEN,
-                    _ => YELLOW,
+                    _ => ACCENT,
                 };
                 page.marked(&change.mark.to_string(), colour, &change.path);
             }
@@ -571,7 +571,7 @@ fn git(page: &mut Page, app: &App) {
         None => page.note("not a git repository"),
     }
     page.gap();
-    page.button("⎇", SKY, "open the git panel (/git)", Action::GitPanel);
+    page.button("⎇", SOFT, "open the git panel (/git)", Action::GitPanel);
 }
 
 fn fill(page: &mut Page, app: &App) {
@@ -587,13 +587,13 @@ fn fill(page: &mut Page, app: &App) {
         Tab::Tokens => {
             let part = if stats.window == 0 { 0.0 } else { stats.prompt as f64 / stats.window as f64 };
             page.head("Context window");
-            page.gauge(part, if part > 0.8 { RED } else { YELLOW });
+            page.gauge(part, if part > 0.8 { RED } else { ACCENT });
             page.pair("used", format!("{} of ~{}", stats.prompt, stats.window), Color::Reset);
-            page.button("⇊", SKY, "compact the conversation", Action::Compact);
+            page.button("⇊", SOFT, "compact the conversation", Action::Compact);
             page.gap();
             page.head("Traffic");
-            page.pair("sent", app.tokens.0.to_string(), SKY);
-            page.pair("received", app.tokens.1.to_string(), YELLOW);
+            page.pair("sent", app.tokens.0.to_string(), SOFT);
+            page.pair("received", app.tokens.1.to_string(), ACCENT);
             page.pair("per min", stats.last_minute().to_string(), Color::Reset);
             page.gap();
             page.head("Replies");
@@ -609,7 +609,7 @@ fn fill(page: &mut Page, app: &App) {
             for (content, status) in &stats.tasks {
                 let (mark, color) = match status.as_str() {
                     "completed" => ("☒", GREEN),
-                    "in_progress" => ("▶", YELLOW),
+                    "in_progress" => ("▶", ACCENT),
                     _ => ("☐", MUTED),
                 };
                 page.marked(mark, color, content);
@@ -623,7 +623,7 @@ fn fill(page: &mut Page, app: &App) {
             }
             for job in jobs.iter().rev().take(12) {
                 let (mark, color) = match job.state {
-                    JobState::Running => ("▶", YELLOW),
+                    JobState::Running => ("▶", ACCENT),
                     JobState::Finished(_) => ("☒", GREEN),
                     _ => ("✗", MUTED),
                 };
@@ -643,7 +643,7 @@ fn fill(page: &mut Page, app: &App) {
                 for task in &tasks {
                     let (mark, color) = match task.status {
                         Status::Done => ("☒", GREEN),
-                        Status::InProgress => ("▶", YELLOW),
+                        Status::InProgress => ("▶", ACCENT),
                         Status::Open => ("☐", MUTED),
                     };
                     let owner = if task.owner.is_empty() { String::new() } else { format!(" · {}", task.owner) };
@@ -659,7 +659,7 @@ fn fill(page: &mut Page, app: &App) {
                 page.note("/bots new TEMPLATE makes one");
             }
             for bot in &bots {
-                page.marked("◎", SKY, &format!("@{}", bot.handle));
+                page.marked("◎", SOFT, &format!("@{}", bot.handle));
                 page.note(&bot.purpose);
             }
             page.gap();
@@ -675,13 +675,13 @@ fn fill(page: &mut Page, app: &App) {
             }
             for used in usage {
                 let limit = config.providers.get(&used.provider).copied().unwrap_or_default();
-                page.marked("◔", SKY, &used.provider);
+                page.marked("◔", SOFT, &used.provider);
                 page.note(&format!("{} calls · {} tokens in the window", used.calls_in_window, used.tokens_in_window));
                 page.note(&format!("total {} calls · {} tokens", used.total_calls, used.total_tokens));
                 if limit.enabled {
                     let cap = if limit.tokens > 0 { limit.tokens } else { config.max_tokens_per_window };
                     let part = (used.tokens_in_window as f64 / cap.max(1) as f64).min(1.0);
-                    page.gauge(part, if part > 0.8 { YELLOW } else { GREEN });
+                    page.gauge(part, if part > 0.8 { ACCENT } else { GREEN });
                 }
                 if used.waiting > 0 {
                     page.note(&format!("{} waiting", used.waiting));
@@ -694,7 +694,7 @@ fn fill(page: &mut Page, app: &App) {
             let active = app.guard.watchdog.active();
             page.head(&format!("Watching · {}", active.len()));
             for m in &active {
-                page.marked("◷", YELLOW, &monitor_line(m));
+                page.marked("◷", ACCENT, &monitor_line(m));
             }
             page.gap();
             page.head("Latest");
@@ -707,7 +707,7 @@ fn fill(page: &mut Page, app: &App) {
             page.head(&format!("Changed files · {}", stats.changed.len()));
             for (title, times) in stats.changed.iter().rev() {
                 let times = if *times > 1 { format!(" ×{times}") } else { String::new() };
-                page.marked("±", SKY, &format!("{title}{times}"));
+                page.marked("±", SOFT, &format!("{title}{times}"));
             }
         }
         Tab::Shell => {
@@ -718,7 +718,7 @@ fn fill(page: &mut Page, app: &App) {
                         let (mark, color) = if ok { ("✓", GREEN) } else { ("✗", RED) };
                         page.marked(mark, color, &format!("{:>5.1}s {}", took.as_secs_f32(), c.title));
                     }
-                    None => page.marked("◌", SKY, &format!("{:>5.1}s running", c.started.elapsed().as_secs_f32())),
+                    None => page.marked("◌", SOFT, &format!("{:>5.1}s running", c.started.elapsed().as_secs_f32())),
                 }
             }
         }
@@ -728,7 +728,7 @@ fn fill(page: &mut Page, app: &App) {
             for name in names {
                 let model = app.settings.providers.get(&name).map_or("free providers", |p| p.model.as_str()).to_string();
                 let on = app.provider_id == name;
-                let (mark, color) = if on { ("◉", GREEN) } else { ("◆", YELLOW) };
+                let (mark, color) = if on { ("◉", GREEN) } else { ("◆", ACCENT) };
                 page.button(mark, color, &name.clone(), Action::Model(name));
                 page.note(&format!("  {model}"));
             }
@@ -748,12 +748,12 @@ fn fill(page: &mut Page, app: &App) {
                 page.pair(k, v.clone(), Color::Reset);
             }
             for (id, command, ended, _) in app.shells.list().into_iter().rev().take(6) {
-                let (mark, color) = if ended.is_none() { ("▶", YELLOW) } else { ("☒", GREEN) };
+                let (mark, color) = if ended.is_none() { ("▶", ACCENT) } else { ("☒", GREEN) };
                 page.button(mark, color, &command, Action::Output(Out::Command(id)));
             }
             page.gap();
             page.head("Memory in use");
-            page.gauge(readings.memory, if readings.memory > 0.85 { RED } else { SKY });
+            page.gauge(readings.memory, if readings.memory > 0.85 { RED } else { SOFT });
         }),
         Tab::Log => {
             page.head(&format!("Log · {} entries", stats.log.len()));
@@ -782,7 +782,7 @@ fn chips(app: &App, width: u16) -> Vec<(Tab, String, u16, u16)> {
             };
             let badge = if badge > 0 { format!(" {badge}") } else { String::new() };
             let name = if tab == Tab::Permissions { "Perms" } else { tab.name() };
-            let text = format!(" {} {name}{badge} ", tab.glyph());
+            let text = format!(" {name}{badge} ");
             let wide = Span::raw(text.as_str()).width() as u16;
             if x > 0 && x + wide > width {
                 (x, y) = (0, y + 1);
@@ -808,9 +808,9 @@ pub(crate) fn menu(frame: &mut Frame, app: &mut App, area: Rect) {
         }
         let rect = Rect::new(area.x + x, area.y + y, Span::raw(text.as_str()).width() as u16, 1).intersection(area);
         let look = if app.dock_shown && tab == app.dock_tab {
-            Style::new().fg(Color::Black).bg(YELLOW).add_modifier(Modifier::BOLD)
+            Style::new().fg(Color::Black).bg(ACCENT).add_modifier(Modifier::BOLD)
         } else {
-            Style::new().fg(Color::Rgb(205, 214, 232)).bg(Color::Rgb(34, 44, 70))
+            Style::new().fg(Color::Rgb(190, 196, 208)).bg(CHIP)
         };
         frame.render_widget(Paragraph::new(text).style(look), rect);
         app.hits.push((rect, Action::Dock(tab)));
@@ -825,8 +825,8 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     let hint = if app.dock_focus { " ↑↓ choose · Enter · ←→ panel · Esc closes " } else { " F2 next · Esc closes " };
     let outline = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(style(if app.dock_focus { YELLOW } else { BLUE }))
-        .title(Line::styled(format!(" {} {} ", app.dock_tab.glyph(), app.dock_tab.name()), style(YELLOW)))
+        .border_style(style(if app.dock_focus { ACCENT } else { LINE }))
+        .title(Line::styled(format!(" {} {} ", app.dock_tab.glyph(), app.dock_tab.name()), style(ACCENT)))
         .title_bottom(Line::styled(hint, style(MUTED)).right_aligned());
     let inner = outline.inner(area);
     frame.render_widget(Clear, area);
@@ -858,7 +858,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
         if inner.height > used + 2 {
             let chart = Rect::new(inner.x, inner.y + used + 1, inner.width, (inner.height - used - 1).min(5));
             let data: Vec<u64> = app.stats.replies.iter().rev().take(usize::from(inner.width)).rev().copied().collect();
-            frame.render_widget(Sparkline::default().data(&data).style(style(SKY)), chart);
+            frame.render_widget(Sparkline::default().data(&data).style(style(SOFT)), chart);
         }
     }
 }

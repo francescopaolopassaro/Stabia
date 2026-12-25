@@ -1,6 +1,9 @@
 <div align="center">
 
-# 🐝 STABIA
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/stabia-dark.svg">
+  <img src="docs/brand/stabia-light.svg" alt="STABIA" width="520">
+</picture>
 
 ### The coding agent that thinks on your machine, works as a swarm, and keeps your data yours.
 
@@ -111,7 +114,7 @@ stabia
 |---|---|
 | Windows x64 | in the package |
 | Linux x64 (glibc 2.31 or later) | in the package |
-| macOS, Apple silicon | downloaded at the first run from the GitHub release `v0.1.2` |
+| macOS, Apple silicon | downloaded at the first run from the GitHub release `v0.1.3` |
 | Anything else | use Cargo |
 
 With Rust, from [crates.io](https://crates.io/crates/stabia-ui):
@@ -177,7 +180,7 @@ Files and shell · `build`, `test` and `git` · images (`@shot.png`, `Alt+V`) ·
 - Keys are stored sealed.
 
 ### 💻 A terminal worth living in
-Familiar layout, tabs, a menu of live panels that open full screen, mouse, three themes, vim keys, large pastes folded to one line, and a wasp that shows whether it is working or waiting for you.
+Familiar layout, tabs, a menu of live panels that open full screen, mouse, three themes, vim keys, large pastes folded to one line, and a status that shows whether it is working or waiting for you.
 
 ### 🤖 Built to be driven
 `stabia -p` for scripts · the Claude Code SDK line protocol (`--input-format stream-json`) · `stabia serve` (JSON lines) for editors, bots and CI · `/remote` + `stabia send` for the open window.
@@ -335,7 +338,7 @@ Or build it from the repository:
 ```
 cd vscode-extension
 npx @vscode/vsce package
-code --install-extension stabia-agent-0.1.2.vsix
+code --install-extension stabia-agent-0.1.3.vsix
 ```
 
 More in [vscode-extension](vscode-extension/README.md).
@@ -374,9 +377,12 @@ Issues and pull requests are welcome — start from [CONTRIBUTING.md](CONTRIBUTI
 
 <div align="center">
 
-![The Stabia mascot](STABIABOT.jpeg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/mark-dark.svg">
+  <img src="docs/brand/mark-light.svg" alt="The Stabia emblem" width="120">
+</picture>
 
-### Thank you for reading this far 🐝
+### Thank you for reading this far
 
 If Stabia helps you, or you like where it is going, **leave a ⭐ on the repository**.
 It costs a click and it is how others find it. Thank you!

@@ -10,7 +10,7 @@ use ratatui::Frame;
 
 use crate::app::App;
 use crate::settings::{self, AdvisorSettings};
-use crate::view::{style, BLUE, GREEN, MUTED, SKY, YELLOW};
+use crate::view::{style, LINE, GREEN, MUTED, SOFT, ACCENT};
 
 pub const TABS: [&str; 5] = ["General", "Providers", "Safety", "Agents", "Extensions"];
 
@@ -206,8 +206,8 @@ pub(crate) fn draw(frame: &mut Frame, panel: &ConfigPanel, rows: &[Row], said: &
     let area = Rect::new((screen.width - width) / 2, (screen.height - height) / 2, width, height);
     let outline = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(style(BLUE))
-        .title(Line::styled(if panel.export { " Export " } else { " Settings " }, style(YELLOW)))
+        .border_style(style(LINE))
+        .title(Line::styled(if panel.export { " Export " } else { " Settings " }, style(ACCENT)))
         .title_bottom(Line::styled(if panel.export { " ↑↓ row · enter export · esc close " } else { " ←→ tab · ↑↓ row · enter change · esc close " }, style(MUTED)).right_aligned());
     let inner = outline.inner(area);
     frame.render_widget(Clear, area);
@@ -221,7 +221,7 @@ pub(crate) fn draw(frame: &mut Frame, panel: &ConfigPanel, rows: &[Row], said: &
             TABS.iter()
                 .enumerate()
                 .map(|(i, name)| {
-                    let look = if i == panel.tab { style(YELLOW).add_modifier(Modifier::REVERSED) } else { style(MUTED) };
+                    let look = if i == panel.tab { style(ACCENT).add_modifier(Modifier::REVERSED) } else { style(MUTED) };
                     Span::styled(format!(" {name} "), look)
                 })
                 .collect::<Vec<_>>(),
@@ -236,7 +236,7 @@ pub(crate) fn draw(frame: &mut Frame, panel: &ConfigPanel, rows: &[Row], said: &
     for (i, row) in rows.iter().enumerate().skip(first).take(room) {
         let chosen = i == at;
         let mark = if chosen { "▸ " } else { "  " };
-        let label = if chosen { style(SKY).add_modifier(Modifier::BOLD) } else { style(SKY) };
+        let label = if chosen { style(SOFT).add_modifier(Modifier::BOLD) } else { style(SOFT) };
         lines.push(Line::from(vec![
             Span::styled(format!("{mark}{:<30}", row.label), label),
             Span::styled(row.value.clone(), style(if row.value == "off" { MUTED } else { GREEN })),

@@ -7,7 +7,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
 use super::{Confirm, Files};
-use crate::view::{style, BLUE, GREEN, MUTED, RED, YELLOW};
+use crate::view::{style, LINE, GREEN, MUTED, RED, ACCENT};
 
 pub(crate) fn draw(frame: &mut Frame, files: &mut Files, area: Rect) {
     if area.height < 8 || area.width < 30 {
@@ -16,8 +16,8 @@ pub(crate) fn draw(frame: &mut Frame, files: &mut Files, area: Rect) {
     files.follow();
     let outline = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(style(BLUE))
-        .title(Line::styled(format!(" ▤ {} ", files.root.display()), style(YELLOW)))
+        .border_style(style(LINE))
+        .title(Line::styled(format!(" ▤ {} ", files.root.display()), style(ACCENT)))
         .title_bottom(Line::styled(" ^S save · ^Z undo · ^W close file · alt←→ file · ^E mention · esc tree, then close ", style(MUTED)).right_aligned());
     let inner = outline.inner(area);
     frame.render_widget(Clear, area);
@@ -38,7 +38,7 @@ pub(crate) fn draw(frame: &mut Frame, files: &mut Files, area: Rect) {
         .skip(first)
         .take(height)
         .map(|(i, entry)| {
-            let colour = if entry.folder.is_some() { style(YELLOW) } else { Style::new() };
+            let colour = if entry.folder.is_some() { style(ACCENT) } else { Style::new() };
             let line = Line::styled(entry.text(), colour);
             match i == files.selected {
                 true if files.in_tree => line.style(colour.add_modifier(Modifier::REVERSED)),
@@ -64,7 +64,7 @@ pub(crate) fn draw(frame: &mut Frame, files: &mut Files, area: Rect) {
             continue;
         }
         let rect = Rect::new(x, tabs.y, width, 1).intersection(tabs);
-        let look = if i == files.active { Style::new().fg(Color::Black).bg(YELLOW) } else { style(MUTED) };
+        let look = if i == files.active { Style::new().fg(Color::Black).bg(ACCENT) } else { style(MUTED) };
         frame.render_widget(Paragraph::new(label).style(look), rect);
         files.tabs.push((rect, i));
         x += rect.width + 1;

@@ -7,9 +7,9 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use ratatui::Frame;
 
 use super::{Item, Page, Panel, Part, Pick, Resolving};
-use crate::view::{style, BLUE, GREEN, MUTED, RED, SKY, YELLOW};
+use crate::view::{style, LINE, GREEN, MUTED, RED, SOFT, ACCENT};
 
-const LANES: [Color; 6] = [SKY, GREEN, YELLOW, Color::Rgb(244, 114, 182), Color::Rgb(167, 139, 250), Color::Rgb(34, 211, 238)];
+const LANES: [Color; 6] = [SOFT, GREEN, ACCENT, Color::Rgb(244, 114, 182), Color::Rgb(167, 139, 250), Color::Rgb(34, 211, 238)];
 
 pub(crate) fn draw(frame: &mut Frame, panel: &mut Panel, area: Rect) {
     if area.height < 8 || area.width < 30 {
@@ -28,8 +28,8 @@ pub(crate) fn draw(frame: &mut Frame, panel: &mut Panel, area: Rect) {
     }
     let outline = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(style(BLUE))
-        .title(Line::styled(head, style(YELLOW)))
+        .border_style(style(LINE))
+        .title(Line::styled(head, style(ACCENT)))
         .title_bottom(Line::styled(" tab page · f fetch · l pull · P push · g reload · esc close ", style(MUTED)).right_aligned());
     let inner = outline.inner(area);
     frame.render_widget(Clear, area);
@@ -46,7 +46,7 @@ pub(crate) fn draw(frame: &mut Frame, panel: &mut Panel, area: Rect) {
         let text = format!(" {} {} ", n + 1, page.name());
         let rect = Rect::new(x, tabs.y, text.len() as u16, 1).intersection(tabs);
         let look = if page == panel.page {
-            Style::new().fg(Color::Black).bg(YELLOW).add_modifier(Modifier::BOLD)
+            Style::new().fg(Color::Black).bg(ACCENT).add_modifier(Modifier::BOLD)
         } else {
             style(MUTED)
         };
@@ -75,9 +75,9 @@ pub(crate) fn draw(frame: &mut Frame, panel: &mut Panel, area: Rect) {
     let said = match (&panel.input, &panel.confirm, &panel.said) {
         (Some((ask, text)), _, _) => vec![
             Line::styled(format!(" {}:", ask.label()), style(MUTED)),
-            Line::styled(format!(" ❯ {text}▏"), style(YELLOW)),
+            Line::styled(format!(" ❯ {text}▏"), style(ACCENT)),
         ],
-        (_, Some((question, _)), _) => vec![Line::styled(format!(" {question}"), style(RED)), Line::styled(" y yes · any other key no", style(YELLOW))],
+        (_, Some((question, _)), _) => vec![Line::styled(format!(" {question}"), style(RED)), Line::styled(" y yes · any other key no", style(ACCENT))],
         (_, _, Some((said, failed))) => said.lines().filter(|l| !l.trim().is_empty()).take(2).map(|l| Line::styled(format!(" {l}"), style(if *failed { RED } else { GREEN }))).collect(),
         _ => Vec::new(),
     };
@@ -106,7 +106,7 @@ fn rows(frame: &mut Frame, panel: &mut Panel, area: Rect) {
                 }
             }
             let look = match &row.item {
-                Item::Head => style(YELLOW).add_modifier(Modifier::BOLD),
+                Item::Head => style(ACCENT).add_modifier(Modifier::BOLD),
                 Item::File(f) => match f.mark {
                     '!' | 'D' => style(RED),
                     '?' | 'A' => style(GREEN),
@@ -134,13 +134,13 @@ fn rows(frame: &mut Frame, panel: &mut Panel, area: Rect) {
 
 fn diff_line(line: &str) -> Line<'_> {
     let look = if line.starts_with("+++") || line.starts_with("---") || line.starts_with("diff ") || line.starts_with("commit ") {
-        style(YELLOW)
+        style(ACCENT)
     } else if line.starts_with('+') {
         style(GREEN)
     } else if line.starts_with('-') {
         style(RED)
     } else if line.starts_with("@@") {
-        style(SKY)
+        style(SOFT)
     } else {
         Style::new()
     };
@@ -148,7 +148,7 @@ fn diff_line(line: &str) -> Line<'_> {
 }
 
 fn resolving(frame: &mut Frame, open: &Resolving, area: Rect) {
-    let mut lines = vec![Line::styled(format!(" {} · o ours · t theirs · b both · ↑↓ conflict · enter save · esc leave", open.path), style(YELLOW))];
+    let mut lines = vec![Line::styled(format!(" {} · o ours · t theirs · b both · ↑↓ conflict · enter save · esc leave", open.path), style(ACCENT))];
     let mut chosen = 0;
     for (i, part) in open.parts.iter().enumerate() {
         match part {
@@ -172,8 +172,8 @@ fn resolving(frame: &mut Frame, open: &Resolving, area: Rect) {
                     Some(Pick::Both) => "both",
                     None => "to choose",
                 };
-                lines.push(Line::styled(format!("{mark}━━ conflict: {choice}"), style(YELLOW)));
-                for (side, colour, kept) in [(ours, GREEN, *pick != Some(Pick::Theirs)), (theirs, SKY, *pick != Some(Pick::Ours))] {
+                lines.push(Line::styled(format!("{mark}━━ conflict: {choice}"), style(ACCENT)));
+                for (side, colour, kept) in [(ours, GREEN, *pick != Some(Pick::Theirs)), (theirs, SOFT, *pick != Some(Pick::Ours))] {
                     for line in side {
                         let look = if kept { style(colour) } else { style(MUTED).add_modifier(Modifier::CROSSED_OUT) };
                         lines.push(Line::styled(format!(" │ {}", line.trim_end()), look));
