@@ -1,5 +1,7 @@
 # Publishes the files that `stabia update` downloads. Run by pushing a tag such as v0.2.0,
 # after setting the same version in rust/Cargo.toml.
+# Windows and Linux are published as soon as both are built; macOS is added when its build ends,
+# so that a wait for a macOS machine does not hold the release back.
 name: release
 
 on:
@@ -13,7 +15,6 @@ jobs:
         include:
           - { os: windows-latest, asset: stabia-windows-x86_64.exe, bin: stabia.exe }
           - { os: ubuntu-latest, asset: stabia-linux-x86_64, bin: stabia }
-          - { os: macos-latest, asset: stabia-macos-aarch64, bin: stabia }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -29,16 +30,54 @@ jobs:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}
 
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked
+        working-directory: rust
+      - run: cargo build --release --locked -p stabia-ui
+        working-directory: rust
+      - run: cp rust/target/release/stabia stabia-macos-aarch64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stabia-macos-aarch64
+          path: stabia-macos-aarch64
+
   publish:
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/download-artifact@v4
         with:
+          # Only these two: the macOS one may already be there, and is published on its own.
+          pattern: stabia-{windows,linux}-*
           merge-multiple: true
       - run: sha256sum stabia-* > SHA256SUMS
-      - run: gh release create "$GITHUB_REF_NAME" stabia-* SHA256SUMS --repo "$GITHUB_REPOSITORY" --generate-notes
-        env:
-          GH_TOKEN: ${{ github.token }}
+      # A release made by hand in the meantime gets the files too.
+      - run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          gh release upload "$GITHUB_REF_NAME" stabia-* SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+
+  publish-macos:
+    needs: [publish, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: stabia-macos-aarch64
+      - run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS
+          sed -i '/stabia-macos-aarch64/d' SHA256SUMS
+          sha256sum stabia-macos-aarch64 >> SHA256SUMS
+          gh release upload "$GITHUB_REF_NAME" stabia-macos-aarch64 SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
