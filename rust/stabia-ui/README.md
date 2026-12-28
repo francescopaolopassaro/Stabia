@@ -7,4 +7,16 @@ cargo install stabia-ui --locked
 stabia
 ```
 
+## 🔥 Hot news
+
+**Stabia 0.1.4 runs on DesireeIA 0.5.0: Qwen4 35B-A3B as a coding agent on a laptop with a 6 GB GPU and 32 GB of
+RAM**, nothing sent to a server. Download the model (about 29 GB) from inside Stabia (local models: Windows and Linux x64), then use it:
+
+```text
+/localmodels get unsloth/Qwen4-35B-A3B-GGUF UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf
+/localmodels use Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf
+```
+
+![Qwen4 on a laptop finds a bug, fixes it and runs the tests](https://raw.githubusercontent.com/francescopaolopassaro/Stabia/main/docs/images/local-model.gif)
+
 Features, screenshots and documentation: <https://github.com/francescopaolopassaro/Stabia>

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc as std_mpsc, Mutex};
 
 use async_trait::async_trait;
-use desireeia::{CancelHandle, GenerateOptions, LocalModel};
+use desireeia::{CancelHandle, GenerateOptions, LocalModel, SamplingOptions};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
@@ -139,6 +139,28 @@ fn explained(e: desireeia::Error) -> ProviderError {
     }
 }
 
+/// The least a reply may take when the provider sets no limit. The engine's automatic one is a quarter
+/// of the context it aims for: 512 tokens for a model larger than the card, too few to write a file.
+const REPLY_TOKENS: usize = 8192;
+
+/// The longest guess of speculative decoding.
+const GUESSES: i32 = 15;
+
+/// Makes the engine guess what follows from the text itself and check the guesses together: several
+/// times faster where an answer repeats what was read, as quoted code does. It only guesses when
+/// tokens are not sampled, so the choice becomes greedy; `STABIA_SPECULATION=0` keeps the sampling.
+/// It does not guess inside a tool call held to its shape, and the shape is kept: without it a large
+/// call can come out in a mix of formats that nothing reads.
+fn speculate(model: &mut LocalModel, sampling: &SamplingOptions) {
+    if std::env::var("STABIA_SPECULATION").is_ok_and(|v| v == "0") {
+        return;
+    }
+    let greedy = SamplingOptions { temperature: 0.0, ..sampling.clone() };
+    if let Err(e) = model.set_speculation(GUESSES).and_then(|()| model.set_sampling(&greedy)) {
+        tracing::debug!("no speculative decoding: {e}");
+    }
+}
+
 fn serve(path: &Path, max_tokens: Option<usize>, jobs: std_mpsc::Receiver<Job>) {
     let mut loaded: Option<(LocalModel, usize)> = None;
     let mut seen = UNLOADS.load(Ordering::Relaxed);
@@ -160,8 +182,10 @@ fn serve(path: &Path, max_tokens: Option<usize>, jobs: std_mpsc::Receiver<Job>) 
         if loaded.is_none() {
             listen();
             match LocalModel::load_auto(path, None) {
-                Ok((model, config)) => {
-                    loaded = Some((model, max_tokens.unwrap_or(config.max_tokens as usize)));
+                Ok((mut model, config)) => {
+                    speculate(&mut model, &config.sampling);
+                    let limit = max_tokens.unwrap_or_else(|| (config.max_tokens as usize).max(REPLY_TOKENS));
+                    loaded = Some((model, limit));
                 }
                 Err(e) => {
                     let _ = job.ready.send(Err(explained(e)));
@@ -215,6 +239,11 @@ fn run(model: &mut LocalModel, max_tokens: usize, job: Job) {
         return;
     }
 
+    // Never past the end of the context.
+    let max_tokens = match model.context_size() {
+        0 => max_tokens,
+        window => max_tokens.min(window.saturating_sub(ids.len())),
+    };
     let options = GenerateOptions {
         max_tokens,
         ..Default::default()
@@ -223,6 +252,7 @@ fn run(model: &mut LocalModel, max_tokens: usize, job: Job) {
     let mut raw = String::new();
     let mut thought = 0usize;
     let mut stopped = None;
+    let mut written = Written::default();
     let emit = |piece: Piece| {
         let chunk = match piece {
             Piece::Text(t) => LlmStreamChunk::TextDelta(t),
@@ -231,6 +261,7 @@ fn run(model: &mut LocalModel, max_tokens: usize, job: Job) {
         job.events.send(Ok(chunk)).is_ok()
     };
     let result = model.stream(&ids, &options, |piece| {
+        written.now();
         raw.push_str(piece);
         if runaway_start(&raw).is_some() {
             stopped = Some("[generation stopped: the reply was counting instead of answering]");
@@ -269,6 +300,14 @@ fn run(model: &mut LocalModel, max_tokens: usize, job: Job) {
         let _ = job.events.send(Ok(LlmStreamChunk::TextDelta(format!("\n{marker}"))));
     }
     let output_tokens = model.tokenize(&raw, false).map_or(0, |t| t.len());
+    if let Ok(spec) = model.speculation_info() {
+        let speed = written.pace(output_tokens as u64).rounded().unwrap_or_default();
+        tracing::debug!(
+            "desireeia: {output_tokens} tokens at {speed} tok/s; guessed so far {}, kept {}",
+            spec.proposed,
+            spec.accepted
+        );
+    }
     let stop_reason = if !calls.is_empty() {
         StopReason::ToolUse
     } else if output_tokens + 1 >= max_tokens {
@@ -284,6 +323,7 @@ fn run(model: &mut LocalModel, max_tokens: usize, job: Job) {
         output_tokens: output_tokens as u64,
         cached_input_tokens: model.last_reused_tokens() as u64,
         cache_reported: true,
+        pace: written.pace(output_tokens as u64),
         ..Default::default()
     };
     let _ = job.events.send(Ok(LlmStreamChunk::Done { stop_reason, usage }));

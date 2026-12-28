@@ -18,11 +18,55 @@
 
 ![Stabia in the terminal](docs/images/demo.gif)
 
-[Quick start](#-quick-start) · [Features](#-features) · [Performance](#-performance) · [Agent 365](#-microsoft-agent-365) · [Compare](#-how-it-compares) · [VS Code](#-vs-code) · [Commands](#-commands) · [Automate](SCRIPTING.md) · [Contribute](CONTRIBUTING.md)
+[🔥 Hot news](#-hot-news) · [Quick start](#-quick-start) · [Features](#-features) · [Performance](#-performance) · [Agent 365](#-microsoft-agent-365) · [Compare](#-how-it-compares) · [VS Code](#-vs-code) · [Commands](#-commands) · [Automate](SCRIPTING.md) · [Contribute](CONTRIBUTING.md)
 
 ⭐ **If Stabia is useful to you, star it: it is how others find it.**
 
 </div>
+
+---
+
+## 🔥 Hot news
+
+### We're flying: Stabia 0.1.4 + DesireeIA 0.5.0 + Qwen4 🚀
+
+[DesireeIA 0.5.0](https://github.com/francescopaolopassaro/DesireeIA), the local inference engine, is out, and
+Stabia 0.1.4 runs on it: **Qwen4 35B-A3B** works as a coding agent on a laptop.
+
+![Qwen4 running on this machine finds a bug, fixes it and runs the tests](docs/images/local-model.gif)
+
+A real session: **Qwen4 35B-A3B** on a laptop with a 6 GB GPU and 32 GB of RAM, nothing sent to a server.
+It took 66 seconds from the question to the answer, model loading included, writing at 23 to 44 tokens a
+second (shown under the input, with the tokens sent and received). The recording is sped up 2.3x.
+
+#### ⬇️ How to download the model
+
+1. Install Stabia (`npm install -g @stabia/stabia`, or `cargo install stabia-ui --locked`) and run `stabia`. The engine for local
+   models comes with the program on Windows and Linux (x64); it is not bundled for macOS.
+2. Type this in Stabia:
+
+   ```text
+   /localmodels get unsloth/Qwen4-35B-A3B-GGUF UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf
+   ```
+
+   It downloads both parts (17.2 and 11.5 GB, about 29 GB) into `~/.stabia/models`, on Windows
+   `%USERPROFILE%\.stabia\models`, and checks each against its SHA-256. If it stops, run the same command
+   again: a finished part is kept, the interrupted one starts over.
+3. Use it:
+
+   ```text
+   /localmodels use Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf
+   ```
+
+   Or start Stabia on it: `stabia --provider desireeia --model Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf`.
+
+You need about 29 GB of free disk; the recording was made with 32 GB of RAM and a 6 GB GPU. By hand: download the
+two files from [Hugging Face](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-IQ3_XXS) into the same
+folder. To free the space, delete them from there.
+
+**Also new in 0.1.4:** tokens sent, tokens received and tokens a second on screen; speculative decoding, so
+that code quoted from what the model has read comes out faster; several NVIDIA GPUs share a model. All of it
+in the [changelog](CHANGELOG.md).
 
 ---
 
@@ -114,7 +158,7 @@ stabia
 |---|---|
 | Windows x64 | in the package |
 | Linux x64 (glibc 2.31 or later) | in the package |
-| macOS, Apple silicon | downloaded at the first run from the GitHub release `v0.1.3` |
+| macOS, Apple silicon | downloaded at the first run from the GitHub release `v0.1.4` |
 | Anything else | use Cargo |
 
 With Rust, from [crates.io](https://crates.io/crates/stabia-ui):
@@ -168,6 +212,8 @@ Chrome or Edge over the DevTools protocol, Firefox over WebDriver BiDi: open, re
 
 ### 🔌 Free, cloud or local
 Anthropic, OpenAI, OpenRouter, Gemini, DeepSeek, Groq, Mistral, any OpenAI-compatible server, Ollama, **GGUF in-process with DesireeIA** (CUDA or CPU), and Free Router. `/localmodels` searches Hugging Face and verifies every download against its SHA-256.
+
+Qwen4 running this way on a laptop is in [Hot news](#-hot-news).
 
 ### 🛠 A full toolbox
 Files and shell · `build`, `test` and `git` · images (`@shot.png`, `Alt+V`) · project sandbox copies · web search · GitHub (`gh`) · 190+ ready-made **ops** (git, Docker, Kubernetes, systemd, databases, deploys), locally or over SSH, never through a shell · notebook editing · desktop control · background jobs · MCP servers (stdio, HTTP, OAuth) · skills and a skill market · hooks · your own commands and agent types.
@@ -338,7 +384,7 @@ Or build it from the repository:
 ```
 cd vscode-extension
 npx @vscode/vsce package
-code --install-extension stabia-agent-0.1.3.vsix
+code --install-extension stabia-agent-0.1.4.vsix
 ```
 
 More in [vscode-extension](vscode-extension/README.md).

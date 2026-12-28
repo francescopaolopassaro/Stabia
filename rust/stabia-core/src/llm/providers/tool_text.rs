@@ -233,7 +233,10 @@ pub(crate) fn runaway_start(text: &str) -> Option<usize> {
     while !text.is_char_boundary(from) {
         from += 1;
     }
-    let numbered = regex::Regex::new(r"([A-Za-z_]{3,})\d{1,4}").ok()?;
+    // Built once: this is asked at every token.
+    static NUMBERED: std::sync::LazyLock<Option<regex::Regex>> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"([A-Za-z_]{3,})\d{1,4}").ok());
+    let numbered = NUMBERED.as_ref()?;
     let (mut start, mut count, mut end, mut stem) = (0, 0, 0, "");
     for found in numbered.captures_iter(&text[from..]) {
         let (all, word) = (found.get(0)?, found.get(1)?.as_str());

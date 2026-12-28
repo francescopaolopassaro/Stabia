@@ -146,6 +146,53 @@ impl StopReason {
     }
 }
 
+/// How fast replies were written: the tokens a measured time covers, and that time. Counted from the
+/// first token to the last, so reading the prompt and the wait for the server do not slow it down.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Pace {
+    pub tokens: u64,
+    pub ms: u64,
+}
+
+impl Pace {
+    /// `None` when not measured: under a tenth of a second is a reply that came all at once.
+    pub fn per_second(self) -> Option<f64> {
+        (self.tokens > 0 && self.ms >= 100).then(|| self.tokens as f64 * 1000.0 / self.ms as f64)
+    }
+
+    /// To one decimal, for programs that read it.
+    pub fn rounded(self) -> Option<f64> {
+        self.per_second().map(|v| (v * 10.0).round() / 10.0)
+    }
+
+    pub fn add(&mut self, other: Pace) {
+        if other.per_second().is_some() {
+            self.tokens += other.tokens;
+            self.ms += other.ms;
+        }
+    }
+}
+
+/// The clock of one streamed reply.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Written(Option<(std::time::Instant, std::time::Instant)>);
+
+impl Written {
+    /// A piece of the reply has arrived.
+    pub(crate) fn now(&mut self) {
+        let now = std::time::Instant::now();
+        self.0 = Some((self.0.map_or(now, |(first, _)| first), now));
+    }
+
+    /// The pace of a reply of `tokens`: the first one was there when the clock started.
+    pub(crate) fn pace(self, tokens: u64) -> Pace {
+        self.0.map_or_else(Pace::default, |(first, last)| Pace {
+            tokens: tokens.saturating_sub(1),
+            ms: (last - first).as_millis() as u64,
+        })
+    }
+}
+
 /// Token accounting of one request, as reported by the provider.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LlmUsage {
@@ -158,6 +205,9 @@ pub struct LlmUsage {
     pub cache_write_tokens: u64,
     /// `None` when unreported, which is not the same as free.
     pub cost: Option<f64>,
+    /// Measured here while the reply arrived.
+    #[serde(default)]
+    pub pace: Pace,
 }
 
 /// Complete response of one request.

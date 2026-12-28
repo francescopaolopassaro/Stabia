@@ -189,7 +189,8 @@ pub(crate) async fn run(job: Headless) -> Result<bool, String> {
                     Err(e) => (String::new(), json!(e.to_string())),
                 };
                 emit(json!({"type": "result", "result": text, "error": error,
-                    "input_tokens": usage.prompt_tokens, "output_tokens": usage.completion_tokens, "total_cost_usd": usage.cost}));
+                    "input_tokens": usage.prompt_tokens, "output_tokens": usage.completion_tokens,
+                    "tokens_per_second": usage.pace.rounded(), "total_cost_usd": usage.cost}));
             }
         }
     }

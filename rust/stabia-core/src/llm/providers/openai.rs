@@ -162,6 +162,7 @@ fn read_usage(u: &Value) -> LlmUsage {
         cache_reported: cached.is_some() || written.is_some(),
         cache_write_tokens: written.unwrap_or(0),
         cost: u["cost"].as_f64(),
+        ..Default::default()
     }
 }
 
@@ -181,6 +182,10 @@ pub(crate) struct Accumulator {
     usage: LlmUsage,
     completed_calls: usize,
     inline: Inline,
+    written: Written,
+    reasoned: bool,
+    /// Reasoning tokens the server counts in the reply.
+    reasoning_tokens: u64,
 }
 
 const OPEN_THINK: &str = "<think>";
@@ -268,13 +273,20 @@ impl Accumulator {
         }
         if chunk["usage"].is_object() {
             self.usage = read_usage(&chunk["usage"]);
+            self.reasoning_tokens = chunk["usage"]["completion_tokens_details"]["reasoning_tokens"].as_u64().unwrap_or(0);
         }
         let mut events = Vec::new();
         let choice = &chunk["choices"][0];
         let delta = &choice["delta"];
         // Two spellings are in use for reasoning.
         let thinking = delta["reasoning_content"].as_str().or_else(|| delta["reasoning"].as_str());
+        let said = delta["content"].as_str().is_some_and(|t| !t.is_empty());
+        let called = delta["tool_calls"].as_array().is_some_and(|c| !c.is_empty());
+        if said || called || thinking.is_some_and(|t| !t.is_empty()) {
+            self.written.now();
+        }
         if let Some(t) = thinking.filter(|t| !t.is_empty()) {
+            self.reasoned = true;
             events.push(LlmStreamChunk::ThinkingDelta(t.to_string()));
         }
         if let Some(t) = delta["content"].as_str().filter(|t| !t.is_empty()) {
@@ -343,10 +355,11 @@ impl Accumulator {
             StopReason::EndTurn if self.completed_calls > 0 => StopReason::ToolUse,
             other => other,
         };
-        events.push(LlmStreamChunk::Done {
-            stop_reason,
-            usage: self.usage,
-        });
+        // Reasoning that is billed but never sent was written before the clock started.
+        let unseen = if self.reasoned { 0 } else { self.reasoning_tokens };
+        let mut usage = self.usage;
+        usage.pace = self.written.pace(usage.output_tokens.saturating_sub(unseen));
+        events.push(LlmStreamChunk::Done { stop_reason, usage });
         Ok(events)
     }
 }
@@ -417,6 +430,31 @@ impl LlmProvider for OpenAiCompatibleProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speed_is_counted_from_the_first_token_to_the_last() {
+        let reply = |last: &str| {
+            let mut acc = Accumulator::default();
+            acc.accept(r#"{"choices":[{"delta":{"role":"assistant","content":""}}]}"#).unwrap();
+            acc.accept(r#"{"choices":[{"delta":{"content":"one "}}]}"#).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            acc.accept(r#"{"choices":[{"delta":{"content":"two"},"finish_reason":"stop"}]}"#).unwrap();
+            acc.accept(last).unwrap();
+            match acc.finish().unwrap().pop() {
+                Some(LlmStreamChunk::Done { usage, .. }) => usage.pace,
+                _ => panic!("no end"),
+            }
+        };
+        let pace = reply(r#"{"choices":[],"usage":{"completion_tokens":11}}"#);
+        assert!(pace.tokens == 10 && pace.ms >= 200 && pace.per_second().is_some_and(|v| v <= 50.0), "{pace:?}");
+        // Reasoning that is billed but was never sent does not make the reply look faster.
+        let pace = reply(
+            r#"{"choices":[],"usage":{"completion_tokens":911,"completion_tokens_details":{"reasoning_tokens":900}}}"#,
+        );
+        assert_eq!(pace.tokens, 10);
+        // A reply that came all at once says nothing about speed.
+        assert_eq!(Pace { tokens: 500, ms: 3 }.per_second(), None);
+    }
 
     #[test]
     fn two_streamed_calls_keep_their_own_arguments() {

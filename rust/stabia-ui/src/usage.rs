@@ -7,6 +7,7 @@ use std::path::Path;
 
 use chrono::{DateTime, Duration, Local};
 use serde::{Deserialize, Serialize};
+use stabia_core::llm::Pace;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -23,6 +24,12 @@ pub(crate) struct Record {
     pub cached: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost: Option<f64>,
+    #[serde(skip_serializing_if = "untimed")]
+    pub pace: Pace,
+}
+
+fn untimed(pace: &Pace) -> bool {
+    pace.per_second().is_none()
 }
 
 pub(crate) fn add(file: &Path, mut record: Record) {
@@ -53,6 +60,7 @@ struct Sum {
     output: u64,
     cached: u64,
     cost: f64,
+    pace: Pace,
 }
 
 impl Sum {
@@ -62,11 +70,13 @@ impl Sum {
         self.output += r.output;
         self.cached += r.cached;
         self.cost += r.cost.unwrap_or(0.0);
+        self.pace.add(r.pace);
     }
 
     fn line(&self) -> String {
         let cost = if self.cost > 0.0 { format!(" · ${:.4}", self.cost) } else { String::new() };
-        format!("{} replies · {} in ({} cached) · {} out{cost}", self.replies, self.input, self.cached, self.output)
+        let speed = self.pace.per_second().map_or_else(String::new, |v| format!(" · {v:.0} tok/s"));
+        format!("{} replies · {} in ({} cached) · {} out{speed}{cost}", self.replies, self.input, self.cached, self.output)
     }
 }
 
@@ -142,7 +152,8 @@ mod tests {
         let file = std::env::temp_dir().join(format!("stabia-usage-{}.jsonl", std::process::id()));
         let _ = std::fs::remove_file(&file);
         assert!(report(&file, Some(7)).starts_with("No usage"));
-        add(&file, Record { model: "m".into(), folder: "f".into(), input: 100, output: 20, ..Default::default() });
+        let pace = Pace { tokens: 19, ms: 500 };
+        add(&file, Record { model: "m".into(), folder: "f".into(), input: 100, output: 20, pace, ..Default::default() });
         add(&file, Record { tool: Some("file_read".into()), failed: true, ..Default::default() });
         std::fs::OpenOptions::new()
             .append(true)
@@ -151,7 +162,7 @@ mod tests {
             .write_all(b"{\"at\": 1000, \"model\": \"old\", \"input\": 7}\nnot json\n")
             .unwrap();
         let week = report(&file, Some(7));
-        assert!(week.contains("1 replies · 100 in (0 cached) · 20 out"), "{week}");
+        assert!(week.contains("1 replies · 100 in (0 cached) · 20 out · 38 tok/s"), "{week}");
         assert!(week.contains("file_read") && week.contains("1 failed") && !week.contains("old"));
         assert!(report(&file, None).contains("2 replies · 107 in"));
         let _ = std::fs::remove_file(file);

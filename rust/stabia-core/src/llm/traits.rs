@@ -134,6 +134,9 @@ pub struct UsageStats {
     /// US dollars, as far as the provider reports them.
     #[serde(default)]
     pub cost: f64,
+    /// Over the replies that could be timed.
+    #[serde(default)]
+    pub pace: Pace,
 }
 
 impl UsageStats {
@@ -145,5 +148,6 @@ impl UsageStats {
             .saturating_add(clamp(usage.output_tokens));
         self.total_tokens = self.prompt_tokens.saturating_add(self.completion_tokens);
         self.cost += usage.cost.unwrap_or(0.0);
+        self.pace.add(usage.pace);
     }
 }

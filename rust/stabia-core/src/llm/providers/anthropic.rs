@@ -158,6 +158,7 @@ struct Accumulator {
     usage: LlmUsage,
     stop: Option<StopReason>,
     done: bool,
+    written: Written,
 }
 
 impl Accumulator {
@@ -187,6 +188,8 @@ impl Accumulator {
         match event["type"].as_str().unwrap_or_default() {
             "message_start" => self.read_input_usage(&event["message"]["usage"]),
             "content_block_start" => {
+                // Also for a block of reasoning whose text is not sent: it is being written.
+                self.written.now();
                 let block = &event["content_block"];
                 match block["type"].as_str() {
                     Some("tool_use") => {
@@ -212,6 +215,7 @@ impl Accumulator {
                 }
             }
             "content_block_delta" => {
+                self.written.now();
                 let delta = &event["delta"];
                 match (delta["type"].as_str(), self.blocks.get_mut(&index)) {
                     (Some("text_delta"), _) => out.push(LlmStreamChunk::TextDelta(text(&delta["text"]))),
@@ -247,6 +251,7 @@ impl Accumulator {
             }
             "message_stop" => {
                 self.done = true;
+                self.usage.pace = self.written.pace(self.usage.output_tokens);
                 out.push(LlmStreamChunk::Done {
                     stop_reason: self.stop.clone().unwrap_or_default(),
                     usage: self.usage.clone(),

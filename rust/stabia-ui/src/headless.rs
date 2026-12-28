@@ -213,6 +213,7 @@ pub async fn run(job: Headless) -> Result<bool, String> {
             json!({"type": "result", "result": result.text, "completed": result.outcome == SendOutcome::Completed,
                    "structured_output": structured,
                    "input_tokens": usage.prompt_tokens, "output_tokens": usage.completion_tokens,
+                   "tokens_per_second": usage.pace.rounded(),
                    "total_cost_usd": usage.cost})
         ),
     }

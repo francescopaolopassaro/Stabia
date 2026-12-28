@@ -911,7 +911,7 @@ fn advisor(app: &mut App, argument: &str) {
 fn status_line(app: &mut App, template: &str) {
     match template {
         "" => app.info(format!(
-            "Status line: {}\n/statusline TEXT with {{model}} {{provider}} {{folder}} {{branch}} {{tokens}} · /statusline !COMMAND (its first line, every 5 s) · /statusline default",
+            "Status line: {}\n/statusline TEXT with {{model}} {{provider}} {{folder}} {{branch}} {{tokens}} {{speed}} · /statusline !COMMAND (its first line, every 5 s) · /statusline default",
             app.settings.status_line.as_deref().unwrap_or("default")
         )),
         "default" => change(app, &settings::home(), |s| s.status_line = None, "Status line restored.".into()),

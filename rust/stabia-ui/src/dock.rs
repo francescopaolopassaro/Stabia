@@ -16,6 +16,7 @@ use ratatui::Frame;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 use stabia_core::compressor::squeeze::CodeMode;
+use stabia_core::llm::Pace;
 use stabia_core::permissions::{EditMode, PermissionKind, TrustState};
 
 use crate::app::{Action, App, Out};
@@ -140,6 +141,9 @@ pub(crate) struct Stats {
     commands: VecDeque<Command>,
     /// Output tokens of each reply.
     replies: VecDeque<u64>,
+    /// Tokens a second of the last reply that could be timed, and of all of them together.
+    pub speed: Option<f64>,
+    pace: Pace,
     /// When tokens were used, to tell the rate.
     spent: VecDeque<(Instant, u64)>,
     /// Size of the last prompt, and the window it has to fit.
@@ -173,6 +177,15 @@ thread_local! {
         std::cell::RefCell::new((None, Readings::default(), System::new()));
 }
 
+/// Tokens a second, as shown; a dash until a reply has been timed.
+pub(crate) fn rate(speed: Option<f64>) -> String {
+    match speed {
+        Some(v) if v < 10.0 => format!("{v:.1} tok/s"),
+        Some(v) => format!("{v:.0} tok/s"),
+        None => "— tok/s".to_string(),
+    }
+}
+
 fn keep<T>(queue: &mut VecDeque<T>, value: T) {
     queue.push_back(value);
     while queue.len() > KEPT {
@@ -190,6 +203,8 @@ impl Stats {
             changed: Vec::new(),
             commands: VecDeque::new(),
             replies: VecDeque::new(),
+            speed: None,
+            pace: Pace::default(),
             spent: VecDeque::new(),
             prompt: 0,
             window,
@@ -224,7 +239,10 @@ impl Stats {
         }
     }
 
-    pub fn usage(&mut self, input: u64, output: u64) {
+    pub fn usage(&mut self, input: u64, output: u64, pace: Pace) {
+        // A reply too short to time leaves the last figure.
+        self.speed = pace.per_second().or(self.speed);
+        self.pace.add(pace);
         if input > 0 {
             self.prompt = input + output;
         }
@@ -594,6 +612,8 @@ fn fill(page: &mut Page, app: &App) {
             page.head("Traffic");
             page.pair("sent", app.tokens.0.to_string(), SOFT);
             page.pair("received", app.tokens.1.to_string(), ACCENT);
+            page.pair("speed", rate(stats.speed), ACCENT);
+            page.pair("average", rate(stats.pace.per_second()), Color::Reset);
             page.pair("per min", stats.last_minute().to_string(), Color::Reset);
             page.gap();
             page.head("Replies");

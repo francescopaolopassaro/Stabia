@@ -170,7 +170,8 @@ pub async fn serve(job: Headless) -> Result<(), String> {
                 say(match result {
                     Ok(result) => json!({"type": "result", "result": result.text,
                         "completed": result.outcome == SendOutcome::Completed,
-                        "input_tokens": usage.prompt_tokens, "output_tokens": usage.completion_tokens}),
+                        "input_tokens": usage.prompt_tokens, "output_tokens": usage.completion_tokens,
+                        "tokens_per_second": usage.pace.rounded()}),
                     Err(e) => json!({"type": "error", "message": e.to_string()}),
                 });
                 agent = Some(back);

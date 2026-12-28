@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.4
+
+- Local inference on DesireeIA 0.5.0: Qwen4 models (text only), including ones larger than the graphics
+  card, split between GPU and CPU while they run; several NVIDIA GPUs share the layers.
+- Input tokens, output tokens and tokens a second are shown under the input and in the Tokens panel; the
+  speed is that of writing, without the time spent reading the prompt. `/stats` averages it per model and
+  project, `{speed}` puts it in a custom status line, and `-p`, `serve` and stream-json results carry
+  `tokens_per_second`.
+- Speculative decoding for local models: an answer that quotes code it has read is written faster (not
+  inside tool calls). To guess, a local model now always takes the likeliest token instead of sampling;
+  `STABIA_SPECULATION=0` brings sampling back.
+- A local reply may be up to 8192 tokens when the provider sets no limit, so that a file can be written in
+  one call (the automatic limit was 512 for a model larger than the card).
+
 ## 0.1.3
 
 - New identity: the bee emblem and the STABIA wordmark replace the helmeted wasp mascot.

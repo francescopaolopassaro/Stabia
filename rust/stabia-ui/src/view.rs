@@ -12,7 +12,7 @@ use unicode_width::UnicodeWidthChar;
 use stabia_core::permissions::{EditMode, TrustState};
 
 use crate::app::{Action, App, Entry, Mode};
-use crate::dock;
+use crate::dock::{self, rate};
 use crate::logo::{self, Art};
 use crate::markdown;
 
@@ -401,8 +401,9 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
     if app.remote.is_some() {
         trust.push_str("⇄ remote · ");
     }
+    let muted = |text: String| Line::styled(text, style(MUTED));
     let right = match &app.settings.status_line {
-        Some(template) if template.starts_with('!') => format!("{trust}{} ", clean(&app.status_command.line())),
+        Some(template) if template.starts_with('!') => muted(format!("{trust}{} ", clean(&app.status_command.line()))),
         Some(template) => {
             let folder = app.root.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             let text = template
@@ -410,20 +411,38 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
                 .replace("{provider}", &app.provider_name)
                 .replace("{folder}", &folder)
                 .replace("{branch}", &branch(&app.root))
-                .replace("{tokens}", &format!("{}↑ {}↓", app.tokens.0, app.tokens.1));
-            format!("{trust}{} ", clean(&text))
+                .replace("{tokens}", &format!("{}↑ {}↓", app.tokens.0, app.tokens.1))
+                .replace("{speed}", &rate(app.stats.speed));
+            muted(format!("{trust}{} ", clean(&text)))
         }
-        None => format!("{trust}{}↑ {}↓ · {} ", app.tokens.0, app.tokens.1, app.model),
+        None => {
+            let used = format!("{trust}↑ {} in · ↓ {} out · ", app.tokens.0, app.tokens.1);
+            let speed = rate(app.stats.speed);
+            let model = format!(" · {}", app.model);
+            // The model gives way before the figures do: the header names it too.
+            let taken = used.chars().count() + speed.chars().count() + model.chars().count() + 1;
+            let fits = taken + short(mode).chars().count() + 3 <= usize::from(area.width);
+            Line::from(vec![
+                Span::styled(used, style(MUTED)),
+                Span::styled(speed, style(ACCENT)),
+                Span::styled(format!("{} ", if fits { model.as_str() } else { "" }), style(MUTED)),
+            ])
+        }
     };
     // On a narrow window the reminder of the key gives way to what is at the right.
-    let mode = if mode.chars().count() + right.chars().count() + 3 > usize::from(area.width) {
-        mode.split(" (").next().and_then(|m| m.split(" · ").next()).unwrap_or(mode)
+    let mode = if mode.chars().count() + right.width() + 3 > usize::from(area.width) {
+        short(mode)
     } else {
         mode
     };
-    let [left, end] = Layout::horizontal([Constraint::Min(1), Constraint::Length(right.chars().count() as u16)]).areas(area);
+    let [left, end] = Layout::horizontal([Constraint::Min(1), Constraint::Length(right.width() as u16)]).areas(area);
     frame.render_widget(Paragraph::new(Line::styled(format!("  {mode}"), style(color))), left);
-    frame.render_widget(Paragraph::new(Line::styled(right, style(MUTED))).right_aligned(), end);
+    frame.render_widget(Paragraph::new(right).right_aligned(), end);
+}
+
+/// The mode line without its reminder of the key.
+fn short(mode: &str) -> &str {
+    mode.split(" (").next().and_then(|m| m.split(" · ").next()).unwrap_or(mode)
 }
 
 /// The folder and where help is, whole: hints are dropped, then the folder loses its beginning.
@@ -466,7 +485,8 @@ fn working(app: &App) -> Line<'static> {
         let star = ["·", "✢", "✳", "✶", "✻", "✽"];
         let beat = (app.started.elapsed().as_millis() / 120) as usize % star.len();
         let since = if app.cancel.is_some() {
-            format!("{}s · ↓ {} tokens · ", app.turn.elapsed().as_secs(), app.tokens.1)
+            let speed = app.stats.speed.map_or_else(String::new, |_| format!("{} · ", rate(app.stats.speed)));
+            format!("{}s · ↓ {} tokens · {speed}", app.turn.elapsed().as_secs(), app.tokens.1)
         } else {
             String::new()
         };

@@ -530,9 +530,10 @@ impl Chat {
                     output: u.output_tokens,
                     cached: u.cached_input_tokens,
                     cost: u.cost,
+                    pace: u.pace,
                     ..Default::default()
                 });
-                self.stats.usage(u.input_tokens, u.output_tokens);
+                self.stats.usage(u.input_tokens, u.output_tokens, u.pace);
                 self.tokens.0 += u.input_tokens;
                 self.tokens.1 += u.output_tokens;
             }
