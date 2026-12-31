@@ -16,6 +16,10 @@ categories = ["command-line-utilities", "development-tools"]
 name = "stabia"
 path = "src/main.rs"
 
+[features]
+# Linux: OpenSSL inside the program, for one that runs on every distribution.
+static-tls = ["stabia-core/static-tls"]
+
 [dependencies]
 uuid.workspace = true
 stabia-core.workspace = true

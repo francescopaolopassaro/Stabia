@@ -90,7 +90,7 @@ impl Default for AdvisorSettings {
 }
 
 pub fn home() -> PathBuf {
-    dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".stabia")
+    stabia_core::home()
 }
 
 impl Provider {

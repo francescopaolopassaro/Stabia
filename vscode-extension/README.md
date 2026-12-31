@@ -38,7 +38,7 @@ Or build it from the repository:
 ```
 cd vscode-extension
 npx @vscode/vsce package
-code --install-extension stabia-agent-0.1.4.vsix
+code --install-extension stabia-agent-0.1.5.vsix
 ```
 
 If VS Code does not find `stabia`, set `stabia.path` to the full path (`~/.cargo/bin/stabia`). The extension stays

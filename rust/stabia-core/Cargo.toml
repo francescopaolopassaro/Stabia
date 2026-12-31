@@ -84,6 +84,8 @@ rsa = "0.9"
 rand = "0.8"
 
 [features]
+# Linux: OpenSSL inside the program, for one that runs on every distribution.
+static-tls = ["native-tls/vendored"]
 default = []
 azure-auth = ["dep:azure_core", "dep:azure_identity"]
 

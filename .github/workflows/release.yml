@@ -21,7 +21,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked
         working-directory: rust
-      - run: cargo build --release --locked -p stabia-ui
+      - run: cargo build --release --locked -p stabia-ui --features static-tls
         working-directory: rust
       - run: cp rust/target/release/${{ matrix.bin }} ${{ matrix.asset }}
         shell: bash
@@ -37,7 +37,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked
         working-directory: rust
-      - run: cargo build --release --locked -p stabia-ui
+      - run: cargo build --release --locked -p stabia-ui --features static-tls
         working-directory: rust
       - run: cp rust/target/release/stabia stabia-macos-aarch64
       - uses: actions/upload-artifact@v4

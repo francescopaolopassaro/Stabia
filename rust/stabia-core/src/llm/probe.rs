@@ -207,7 +207,7 @@ pub async fn probe(config: &ProviderConfig) -> Facts {
         // The file says what the model was trained for; the engine rarely loads more than 32k.
         ProviderKind::Desireeia => {
             let dir = config.models_dir.clone().unwrap_or_else(|| {
-                dirs::home_dir().unwrap_or_default().join(".stabia").join("models")
+                crate::home().join("models")
             });
             let window = trained_context(&dir.join(&config.model)).map(|w| w.min(32_768));
             return Facts { window, ..Facts::default() };

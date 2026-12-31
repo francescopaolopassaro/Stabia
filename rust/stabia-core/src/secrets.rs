@@ -21,7 +21,7 @@ pub fn is_sealed(stored: &str) -> bool {
 /// The random part, made once per installation.
 fn salt() -> Result<Vec<u8>, String> {
     use std::io::Write;
-    let dir = dirs::home_dir().ok_or("no home folder")?.join(".stabia");
+    let dir = crate::home();
     let path = dir.join("secret.salt");
     let fail = |e: std::io::Error| format!("{}: {e}", path.display());
     if !path.is_file() {

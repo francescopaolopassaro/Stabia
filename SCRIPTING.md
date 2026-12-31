@@ -69,6 +69,9 @@ for line in p.stdout:
 send({"type": "quit"})
 ```
 
+`STABIA_HOME` names the folder for settings, memory and sessions in place of `~/.stabia`: a program that serves
+several people gives each their own. `ready` carries it as `home`.
+
 ## The window already open: `/remote` and `send`
 
 Type `/remote on` in Stabia, then from another terminal:

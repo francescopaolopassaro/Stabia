@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.5
+
+- `STABIA_HOME` moves settings, memory and sessions to another folder, so that a program can run Stabia for several
+  people without mixing them; `stabia serve` says it in `ready`. DesireeIA server 0.6.0 uses it for the agent in its chat.
+- The Linux program carries its own OpenSSL: nothing to install.
+- Local inference on DesireeIA 0.5.1: on Linux it no longer slows down because free memory was read too low.
+
 ## 0.1.4
 
 - Local inference on DesireeIA 0.5.0: Qwen4 models (text only), including ones larger than the graphics

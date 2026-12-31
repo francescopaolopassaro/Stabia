@@ -154,7 +154,7 @@ pub fn create_provider(config: ProviderConfig) -> Result<Box<dyn LlmProvider>, P
         Ollama => Box::new(OllamaProvider::new(options(config))),
         Desireeia => {
             let dir = config.models_dir.unwrap_or_else(|| {
-                dirs::home_dir().unwrap_or_default().join(".stabia").join("models")
+                crate::home().join("models")
             });
             let budget = config.extra_body.get("reasoning_budget").and_then(serde_json::Value::as_i64);
             Box::new(

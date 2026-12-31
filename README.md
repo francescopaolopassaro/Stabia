@@ -158,7 +158,7 @@ stabia
 |---|---|
 | Windows x64 | in the package |
 | Linux x64 (glibc 2.31 or later) | in the package |
-| macOS, Apple silicon | downloaded at the first run from the GitHub release `v0.1.4` |
+| macOS, Apple silicon | downloaded at the first run from the GitHub release `v0.1.5` |
 | Anything else | use Cargo |
 
 With Rust, from [crates.io](https://crates.io/crates/stabia-ui):
@@ -384,7 +384,7 @@ Or build it from the repository:
 ```
 cd vscode-extension
 npx @vscode/vsce package
-code --install-extension stabia-agent-0.1.4.vsix
+code --install-extension stabia-agent-0.1.5.vsix
 ```
 
 More in [vscode-extension](vscode-extension/README.md).

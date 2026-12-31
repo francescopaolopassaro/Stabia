@@ -98,7 +98,7 @@ impl FreeRouter {
     }
 
     pub fn default_dir() -> PathBuf {
-        dirs::home_dir().unwrap_or_default().join(".stabia").join("freerouter")
+        crate::home().join("freerouter")
     }
 
     pub fn catalog(&self) -> Arc<Snapshot> {

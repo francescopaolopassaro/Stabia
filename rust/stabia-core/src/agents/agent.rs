@@ -1660,7 +1660,7 @@ impl Agent {
             _ => {}
         }
         if let (BROWSER, Some(browser)) = (call.name.as_str(), &self.browser) {
-            let home = dirs::home_dir().unwrap_or_default().join(".stabia");
+            let home = crate::home();
             return browser.call(&call.arguments, self.policy.root(), &home, self).await;
         }
         if call.name == TASK && self.delegates {
@@ -1674,7 +1674,7 @@ impl Agent {
             return self.search_tools(&call.arguments);
         }
         if self.all_tools && self.delegates {
-            let home = dirs::home_dir().unwrap_or_default().join(".stabia");
+            let home = crate::home();
             match call.name.as_str() {
                 REVERT => return self.revert_tool(&call.arguments).await,
                 COLLEAGUE => return outcome(self.colleague_tool(&call.arguments)),
@@ -1909,7 +1909,7 @@ impl Agent {
     }
 
     fn colleague_tool(&self, arguments: &Value) -> Result<String, String> {
-        let home = dirs::home_dir().unwrap_or_default().join(".stabia");
+        let home = crate::home();
         let all = super::colleagues::Colleagues::new(&home);
         let text = |key: &str| arguments[key].as_str().unwrap_or_default().to_string();
         let jobs = self.jobs.as_ref();

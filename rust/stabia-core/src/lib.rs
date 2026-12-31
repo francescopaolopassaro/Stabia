@@ -35,3 +35,12 @@ pub use permissions::{PermissionGate, PermissionPolicy};
 pub use config::ConfigStore;
 pub use compressor::*;
 pub use privacy_guard::*;
+
+/// Where settings, memory and sessions are kept: `~/.stabia`, or the folder named by `STABIA_HOME`, for a
+/// program that runs Stabia on behalf of several people.
+pub fn home() -> std::path::PathBuf {
+    match std::env::var_os("STABIA_HOME").filter(|h| !h.is_empty()) {
+        Some(folder) => folder.into(),
+        None => dirs::home_dir().unwrap_or_default().join(".stabia"),
+    }
+}

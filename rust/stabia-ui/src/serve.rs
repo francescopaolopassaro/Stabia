@@ -111,7 +111,7 @@ pub async fn serve(job: Headless) -> Result<(), String> {
         .with_inbox(Arc::clone(&inbox))
         .with_host(Arc::new(Remote(Arc::clone(&waiting))));
     let model = job.model.clone().unwrap_or_default();
-    say(json!({"type": "ready", "version": env!("CARGO_PKG_VERSION"), "model": model}));
+    say(json!({"type": "ready", "version": env!("CARGO_PKG_VERSION"), "model": model, "home": crate::settings::home()}));
 
     let mut agent = Some(agent);
     let (done, mut finished) = mpsc::unbounded_channel();
